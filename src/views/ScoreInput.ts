@@ -7,6 +7,7 @@ import { escHtml } from '../utils';
 import {
   getTotalPhases, getPlayerCurrentPhase, applyFirstOutSelection, reorderPlayerRows, collectRoundEntries,
 } from '../round-entry';
+import { postRoundComment } from '../round-comment';
 import type { Match, Game, Player, ScoreEntry } from '../types';
 
 export class ScoreInput {
@@ -225,6 +226,7 @@ export class ScoreInput {
         });
       }
       showToast(`${this.roundLabel(this.currentRound)} saved`, 'success');
+      void postRoundComment(this.matchId); // runs in the background
       await this.load(this.matchId);
       this.reRender();
     } catch (err) {

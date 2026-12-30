@@ -30,6 +30,12 @@ export interface GameNight {
   createdAt: number;
 }
 
+// RoundComment is Claude's snarky scoreboard line about one round
+export interface RoundComment {
+  key: string; // fingerprint of the round's scores; hidden once they change
+  text: string;
+}
+
 // Match is one playthrough of a game within a game night
 export interface Match {
   id?: number;
@@ -39,6 +45,7 @@ export interface Match {
   status: 'active' | 'completed';
   winnerId?: number; // Player.id of winner
   firstDealerIndex?: number; // index into playerIds for the first dealer
+  roundComment?: RoundComment; // Claude's comment on the latest scored round
   createdAt: number;
 }
 

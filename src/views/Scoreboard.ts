@@ -2,6 +2,7 @@ import { getMatch, getGameNight, getScoreEntriesForMatch, db } from '../db';
 import { navigate } from '../router';
 import { getRoomConfig, initFirebaseSync } from '../firebase-sync';
 import { escHtml, formatDuration, computeRoundDurations } from '../utils';
+import { currentRoundComment } from '../round-comment';
 import type { Match, Game, GameNight, Player, ScoreEntry } from '../types';
 
 interface PlayerScore {
@@ -350,6 +351,8 @@ export class Scoreboard {
           </div>
         </div>
 
+        <div class="sb-comment" id="sb-comment" aria-live="polite">${escHtml(currentRoundComment(this.match, this.entries))}</div>
+
         <div class="sb-players" id="sb-players">
           ${cardsActive ? this._renderCards() : this._renderTableView()}
         </div>
@@ -421,6 +424,11 @@ export class Scoreboard {
 
     const roundBanner = document.getElementById('sb-round-banner');
     if (roundBanner) roundBanner.textContent = this._currentRoundBannerText();
+
+    const commentEl = document.getElementById('sb-comment');
+    const comment = currentRoundComment(this.match, this.entries);
+    // Only touch the DOM on change, so polling doesn't restart the animation
+    if (commentEl && commentEl.textContent !== comment) commentEl.textContent = comment;
 
     const footer = document.getElementById('sb-footer');
     if (footer) footer.textContent = `Updated ${this.lastUpdated.toLocaleTimeString()} · ${formatDuration(this._totalDuration())} total`;

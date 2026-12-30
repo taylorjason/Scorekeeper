@@ -1,5 +1,5 @@
 import Dexie, { type Table } from 'dexie';
-import type { Player, Game, GameNight, Match, ScoreEntry, StatSnapshot, AppData } from './types';
+import type { Player, Game, GameNight, Match, ScoreEntry, StatSnapshot, AppData, RoundComment } from './types';
 
 export class ScorekeeperDB extends Dexie {
   players!: Table<Player, number>;
@@ -133,6 +133,10 @@ export async function createMatch(data: Omit<Match, 'id'>): Promise<number> {
 export async function updateMatch(id: number, changes: Partial<Match>): Promise<void> {
   await db.matches.update(id, changes);
   notifyChange();
+}
+
+export async function setRoundComment(id: number, roundComment: RoundComment): Promise<void> {
+  await updateMatch(id, { roundComment });
 }
 
 export async function reopenMatch(id: number): Promise<void> {

@@ -8,6 +8,7 @@ import { escHtml, formatDuration, computeRoundDurations } from '../utils';
 import {
   getTotalPhases, getPlayerCurrentPhase, applyFirstOutSelection, reorderPlayerRows, collectRoundEntries,
 } from '../round-entry';
+import { postRoundComment } from '../round-comment';
 import type { Match, Game, GameNight, Player, ScoreEntry } from '../types';
 
 interface PlayerScore {
@@ -763,6 +764,7 @@ export class ActiveMatch {
       }
 
       showToast(`${this.roundLabel(this.currentRound)} saved`, 'success');
+      void postRoundComment(this.matchId); // runs in the background
 
       // Reload and re-render
       await this.load(this.matchId);
@@ -868,6 +870,10 @@ export class ActiveMatch {
         close();
         showToast('Score updated', 'success');
         await this.load(this.matchId);
+        // The edit made the latest round's comment stale, so ask for a new one
+        if (this.entries.find(e => e.id === entryId)?.roundNumber === this.currentRound - 1) {
+          void postRoundComment(this.matchId);
+        }
         this.reRender();
       } catch (err) {
         console.error('Failed to update score:', err);

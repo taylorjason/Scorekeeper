@@ -19,6 +19,7 @@ Live: https://taylorjason.github.io/Scorekeeper/
 | Backup sync | GitHub / Gitea REST API |
 | Charts | Chart.js |
 | QR codes | qrcode |
+| AI comments | @anthropic-ai/sdk, called from the browser with the user's own key |
 | PWA | vite-plugin-pwa (Service Worker + manifest) |
 | CSS | Custom hand-written CSS (~2200 lines), no framework |
 | Routing | Hash-based SPA (`#/route/param`) |
@@ -38,6 +39,7 @@ src/
 ├── demo.ts           # Seeds demo data on first run (skipped when Firebase active)
 ├── firebase-sync.ts  # Firestore real-time sync; hardcoded Firebase config
 ├── github.ts         # GitHub + Gitea REST API import/export
+├── round-comment.ts  # Claude-written snarky scoreboard comment after each round
 ├── stats.ts          # Win-rate, avg-score, trend calculations
 ├── toast.ts          # showToast(message, type) utility
 ├── vite-env.d.ts     # __APP_VERSION__, __BUILD_NUMBER__, __BUILD_TIME__ globals
@@ -79,7 +81,7 @@ src/
 Player      { id, displayName, color: string /* hex */, active, createdAt }
 Game        { id, name, scoringMode, rules?, targetScore?, roundLabels?: string[], createdAt }
 GameNight   { id, title, date /* YYYY-MM-DD */, notes?, createdAt }
-Match       { id, gameNightId, gameId, playerIds: number[], status, winnerId?, createdAt }
+Match       { id, gameNightId, gameId, playerIds: number[], status, winnerId?, roundComment?: { key, text }, createdAt }
 ScoreEntry  { id, matchId, playerId, roundNumber, value, note?, createdAt }
 StatSnapshot { id, playerId, gameId, wins, losses, avgScore, lastPlayed }
 FirebaseRoomConfig { roomId, apiKey?, projectId?, appId?, lastSync? }
@@ -147,6 +149,16 @@ Users only enter a **Room ID** (short string). The room ID namespaces documents 
 - `parseRoomFromHash()` auto-imports a Room ID from that hash on page load
 - `experimentalAutoDetectLongPolling: true` is set for better mobile/PWA compatibility
 - Demo data is skipped when a room is configured (avoids polluting shared room)
+
+---
+
+## Round Comments (Claude)
+
+After a round is saved, `postRoundComment(matchId)` asks Claude for a short comment and stores it on `Match.roundComment`; the Scoreboard shows it above the players.
+
+- Runs on the device that saves the round, with the key from Stats → Custom (`scorekeeper_claude_api_key` in `localStorage`). Never commit or bundle a key: the site is public.
+- Fire and forget. Scoring must never wait for it or fail because of it.
+- `roundComment.key` fingerprints the round's scores, so an undo or edit hides the old comment.
 
 ---
 

@@ -2337,6 +2337,25 @@ button, input, select, textarea {
 
 .sb-error { padding: 2rem; color: #ef4444; text-align: center; }
 
+/* Claude's comment on the latest round */
+.sb-comment {
+  margin: 0.75rem 0 1rem;
+  padding: 0.75rem 1.1rem;
+  border-radius: 12px;
+  background: rgba(99,102,241,0.16);
+  color: #e0e7ff;
+  font-size: clamp(1.1rem, 2.4vw, 2rem);
+  font-weight: 600;
+  line-height: 1.3;
+  text-align: center;
+  text-wrap: balance;
+  overflow-wrap: anywhere;
+  animation: sb-comment-in 0.4s ease-out;
+}
+/* Collapsed while there is no comment; un-hiding restarts the animation */
+.sb-comment:empty { display: none; }
+@keyframes sb-comment-in { from { opacity: 0; transform: translateY(-6px); } }
+
 /* Player cards */
 .sb-players {
   display: flex;

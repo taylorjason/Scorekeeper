@@ -157,6 +157,7 @@ Users only enter a **Room ID** (short string). The room ID namespaces documents 
 After a round is saved, `postRoundComment(matchId)` asks Claude for a short comment and stores it on `Match.roundComment`; the Scoreboard shows it above the players.
 
 - Runs on the device that saves the round, with the key from Stats → Custom (`scorekeeper_claude_api_key` in `localStorage`). Never commit or bundle a key: the site is public.
+- Snark level (4 steps) and kid safe / adults only are set in Settings → Comments and stored per device in `localStorage`. Defaults: Snarky, kid safe.
 - Fire and forget. Scoring must never wait for it or fail because of it.
 - `roundComment.key` fingerprints the round's scores, so an undo or edit hides the old comment.
 

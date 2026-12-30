@@ -507,6 +507,10 @@ button, input, select, textarea {
 }
 
 /* ─── Score Cards ────────────────────────────────────────────────────────────── */
+/* ─── Round comment settings ─────────────────────────────────────────────── */
+.snark-label, .snark-ends { display: flex; justify-content: space-between; align-items: baseline; }
+.snark-range { width: 100%; min-height: 44px; accent-color: var(--primary); cursor: pointer; }
+
 /* ─── Card / Table toggle ────────────────────────────────────────────────── */
 .provider-toggle { /* same pill layout as .view-toggle-bar */
   display: flex;
@@ -970,11 +974,14 @@ button, input, select, textarea {
   border-radius: var(--radius);
   padding: 4px;
   margin-bottom: 1rem;
+  overflow-x: auto; /* the Settings tabs don't all fit on a phone */
+  scrollbar-width: none;
 }
 
 .stats-main-tab-btn {
-  flex: 1;
-  padding: 0.5rem 1rem;
+  flex: 1 0 auto;
+  padding: 0.5rem 0.75rem;
+  white-space: nowrap;
   border: none;
   border-radius: calc(var(--radius) - 2px);
   background: transparent;

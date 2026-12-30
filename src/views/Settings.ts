@@ -11,6 +11,8 @@ import {
   buildShareableUrl, initFirebaseSync, teardownFirebaseSync,
   isFirebaseSyncActive, pushNow, pullNow,
 } from '../firebase-sync';
+import { SNARK_LEVELS, loadRoundCommentSettings, saveRoundCommentSettings } from '../round-comment';
+import { loadApiKey } from '../custom-stats';
 import { showToast } from '../toast';
 import { escHtml } from '../utils';
 import { PLAYER_COLORS } from '../constants';
@@ -27,7 +29,7 @@ export class Settings {
   private roomConfig: FirebaseRoomConfig | null = null;
   private editingPlayerId: number | null = null;
   private editingGameId: number | null = null;
-  private activeTab: 'players' | 'games' | 'sync' | 'data' | 'stats' = 'players';
+  private activeTab: 'players' | 'games' | 'comments' | 'sync' | 'data' | 'stats' = 'players';
   private fieldConfig: FieldConfig = loadFieldConfig();
 
   async load(): Promise<void> {
@@ -59,6 +61,7 @@ export class Settings {
         <div class="stats-main-tabs" role="tablist" aria-label="Settings sections">
           <button class="stats-main-tab-btn ${t === 'players' ? 'active' : ''}" data-settings-tab="players" role="tab">Players</button>
           <button class="stats-main-tab-btn ${t === 'games'   ? 'active' : ''}" data-settings-tab="games"   role="tab">Games</button>
+          <button class="stats-main-tab-btn ${t === 'comments' ? 'active' : ''}" data-settings-tab="comments" role="tab">Comments</button>
           <button class="stats-main-tab-btn ${t === 'sync'    ? 'active' : ''}" data-settings-tab="sync"    role="tab">Sync</button>
           <button class="stats-main-tab-btn ${t === 'data'    ? 'active' : ''}" data-settings-tab="data"    role="tab">Data</button>
           <button class="stats-main-tab-btn ${t === 'stats'   ? 'active' : ''}" data-settings-tab="stats"   role="tab">Stats Fields</button>
@@ -80,6 +83,11 @@ export class Settings {
             <h3 class="card-title mb-3">${this.editingGameId !== null ? 'Edit Game' : 'Add Game'}</h3>
             ${this.renderGameForm()}
           </div>
+        </div>
+
+        <!-- Comments tab -->
+        <div id="settings-tab-comments" role="tabpanel" ${panel('comments')}>
+          ${this.renderCommentsSection()}
         </div>
 
         <!-- Sync tab -->
@@ -540,7 +548,75 @@ export class Settings {
     `;
   }
 
+  private renderCommentsSection(): string {
+    const { snark, adultsOnly } = loadRoundCommentSettings();
+    return `
+      <section class="settings-section" aria-labelledby="comments-heading">
+        <h2 class="settings-section-title" id="comments-heading">
+          <span>🎤</span> Round Comments
+        </h2>
+        <p class="text-sm text-muted mb-3">
+          Claude posts a comment on the scoreboard after each round. These settings apply to rounds saved on this device.
+        </p>
+        ${loadApiKey() ? '' : `
+        <div class="alert alert-warning mb-3">
+          <span>⚠️</span>
+          <span>No Claude API key on this device, so rounds saved here get no comment. Add one in Stats → ✨ Custom.</span>
+        </div>`}
+        <div class="card">
+          <div class="form-group">
+            <div class="snark-label">
+              <label class="form-label" for="snark-level">Snark level</label>
+              <strong id="snark-name">${SNARK_LEVELS[snark].label}</strong>
+            </div>
+            <input type="range" id="snark-level" class="snark-range" min="0" max="${SNARK_LEVELS.length - 1}" step="1"
+              value="${snark}" aria-valuetext="${SNARK_LEVELS[snark].label}" aria-describedby="snark-hint" />
+            <div class="snark-ends text-xs text-muted" aria-hidden="true"><span>Fun quips</span><span>Full roast</span></div>
+            <span class="form-hint" id="snark-hint">${SNARK_LEVELS[snark].hint}</span>
+          </div>
+          <div class="form-group" style="margin-bottom:0">
+            <span class="form-label" id="audience-label">Audience</span>
+            <div class="provider-toggle" role="group" aria-labelledby="audience-label">
+              <button type="button" class="provider-btn ${adultsOnly ? '' : 'active'}" data-adults-only="false" aria-pressed="${!adultsOnly}">🧸 Kid safe</button>
+              <button type="button" class="provider-btn ${adultsOnly ? 'active' : ''}" data-adults-only="true" aria-pressed="${adultsOnly}">🔞 Adults only</button>
+            </div>
+            <span class="form-hint" id="audience-hint">${this.audienceHint(adultsOnly)}</span>
+          </div>
+        </div>
+      </section>`;
+  }
+
+  private audienceHint(adultsOnly: boolean): string {
+    return adultsOnly
+      ? 'Swearing and crude jokes allowed.'
+      : 'Clean jokes only, at any snark level.';
+  }
+
+  private bindCommentsSection(): void {
+    const range = document.getElementById('snark-level') as HTMLInputElement | null;
+    range?.addEventListener('input', () => {
+      const snark = Number(range.value);
+      const level = SNARK_LEVELS[snark];
+      saveRoundCommentSettings({ ...loadRoundCommentSettings(), snark });
+      range.setAttribute('aria-valuetext', level.label);
+      document.getElementById('snark-name')!.textContent = level.label;
+      document.getElementById('snark-hint')!.textContent = level.hint;
+    });
+
+    const buttons = document.querySelectorAll<HTMLButtonElement>('[data-adults-only]');
+    buttons.forEach(btn => btn.addEventListener('click', () => {
+      const adultsOnly = btn.dataset['adultsOnly'] === 'true';
+      saveRoundCommentSettings({ ...loadRoundCommentSettings(), adultsOnly });
+      buttons.forEach(b => {
+        b.classList.toggle('active', b === btn);
+        b.setAttribute('aria-pressed', String(b === btn));
+      });
+      document.getElementById('audience-hint')!.textContent = this.audienceHint(adultsOnly);
+    }));
+  }
+
   afterRender(): void {
+    this.bindCommentsSection();
     document.querySelectorAll<HTMLButtonElement>('[data-settings-tab]').forEach(btn => {
       btn.addEventListener('click', () => {
         this.activeTab = btn.dataset['settingsTab'] as typeof this.activeTab;
@@ -1090,7 +1166,7 @@ export class Settings {
       activeProvider = p;
 
       // Toggle button styles
-      document.querySelectorAll<HTMLButtonElement>('.provider-btn').forEach(btn => {
+      document.querySelectorAll<HTMLButtonElement>('.provider-btn[data-provider]').forEach(btn => {
         const isActive = btn.dataset['provider'] === p;
         btn.classList.toggle('active', isActive);
         btn.setAttribute('aria-pressed', String(isActive));
@@ -1111,7 +1187,7 @@ export class Settings {
         : 'Needs <code>repo</code> scope';
     };
 
-    document.querySelectorAll<HTMLButtonElement>('.provider-btn').forEach(btn => {
+    document.querySelectorAll<HTMLButtonElement>('.provider-btn[data-provider]').forEach(btn => {
       btn.addEventListener('click', () => {
         applyProvider(btn.dataset['provider'] as SyncConfig['provider']);
       });

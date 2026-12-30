@@ -189,13 +189,15 @@ export class ScoreInput {
       if (nextPlayer) (document.getElementById(`score-input-${nextPlayer.id}`) as HTMLInputElement | null)?.focus();
     });
 
-    // Enter advances through inputs
+    // Enter advances through inputs. Read the order on each press, since a
+    // first-out selection moves the rows.
     const inputs = Array.from(document.querySelectorAll<HTMLInputElement>('.si-score-input'));
-    inputs.forEach((input, idx) => {
+    inputs.forEach((input) => {
       input.addEventListener('keydown', (e) => {
         if (e.key === 'Enter') {
           e.preventDefault();
-          const next = inputs[idx + 1];
+          const all = Array.from(document.querySelectorAll<HTMLInputElement>('.si-score-input'));
+          const next = all[all.indexOf(input) + 1];
           if (next) next.focus();
           else document.getElementById('si-save')?.click();
         }

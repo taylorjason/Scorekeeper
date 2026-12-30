@@ -48,11 +48,13 @@ export function rotateForFirstOut(players: Player[], selectedId: string): Player
   return [...players.slice(idx), ...players.slice(0, idx)];
 }
 
-/** Reorder the player row elements inside `container` (each expected to have a
+/** Reorder the player rows (direct children of `container`, each with a
  *  `data-player-id` attribute) to match `players`' order. Used both to apply a
- *  first-out rotation and to restore the original order when cleared. */
+ *  first-out rotation and to restore the original order when cleared. Only
+ *  direct children count: the inputs inside a row can carry the same attribute,
+ *  and moving those would pull them away from the player's name. */
 export function reorderPlayerRows(players: Player[], container: HTMLElement): void {
-  const rows = Array.from(container.querySelectorAll<HTMLElement>('[data-player-id]'));
+  const rows = Array.from(container.querySelectorAll<HTMLElement>(':scope > [data-player-id]'));
   const rowMap = new Map(rows.map(r => [r.dataset['playerId']!, r]));
   players.forEach(p => {
     const row = rowMap.get(String(p.id));

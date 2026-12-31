@@ -15,7 +15,7 @@
     "@anthropic-ai/sdk": "^1.25.0",
     "@fontsource/nunito": "^6.0.2",
     "chart.js": "^4.4.3",
-    "dexie": "^3.2.7",
+    "dexie": "^4.4.7",
     "firebase": "^13.5.1",
     "qrcode": "^1.5.4"
   },

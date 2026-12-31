@@ -8,7 +8,7 @@ import { escHtml, formatDuration, computeRoundDurations } from '../utils';
 import {
   getTotalPhases, getPlayerCurrentPhase, applyFirstOutSelection, reorderPlayerRows, collectRoundEntries,
 } from '../round-entry';
-import { postRoundComment } from '../round-comment';
+import { postRoundComment, prepareRoundComment } from '../round-comment';
 import type { Match, Game, GameNight, Player, ScoreEntry } from '../types';
 
 interface PlayerScore {
@@ -751,6 +751,7 @@ export class ActiveMatch {
 
     const { entries, error } = collectRoundEntries(mode, this.players, this.entries, this.totalPhases());
     if (error) { showToast(error, mode === 'phase10' ? 'info' : 'error'); return; }
+    prepareRoundComment(); // must stay before the first await
 
     const now = Date.now();
     try {
@@ -867,6 +868,7 @@ export class ActiveMatch {
     const save = async () => {
       const newValue = parseFloat(input.value);
       if (isNaN(newValue)) { showToast('Invalid score', 'error'); return; }
+      prepareRoundComment(); // must stay before the first await
       try {
         await db.scoreEntries.update(entryId, { value: newValue });
         close();

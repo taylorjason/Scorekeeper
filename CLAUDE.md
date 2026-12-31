@@ -40,6 +40,7 @@ src/
 ├── firebase-sync.ts  # Firestore real-time sync; hardcoded Firebase config
 ├── github.ts         # GitHub + Gitea REST API import/export
 ├── round-comment.ts  # Claude-written snarky scoreboard comment after each round
+├── speech.ts         # Reads round comments aloud with the device's own voice
 ├── stats.ts          # Win-rate, avg-score, trend calculations
 ├── toast.ts          # showToast(message, type) utility
 ├── vite-env.d.ts     # __APP_VERSION__, __BUILD_NUMBER__, __BUILD_TIME__ globals
@@ -158,6 +159,7 @@ After a round is saved, `postRoundComment(matchId)` asks Claude for a short comm
 
 - Runs on the device that saves the round, with the key from Stats → Custom (`scorekeeper_claude_api_key` in `localStorage`). Never commit or bundle a key: the site is public.
 - Snark level (4 steps) and kid safe / adults only are set in Settings → Comments and stored per device in `localStorage`. Defaults: Snarky, kid safe.
+- The device that saves the round reads the comment aloud (on by default; voice and on/off in Settings → Comments). iPhone Safari needs `prepareRoundComment()` to run synchronously in the save tap, before any `await`.
 - Fire and forget. Scoring must never wait for it or fail because of it.
 - `roundComment.key` fingerprints the round's scores, so an undo or edit hides the old comment.
 

@@ -7,6 +7,7 @@
 import { db, getMatch, getScoreEntriesForMatch, setRoundComment } from './db';
 import { loadApiKey } from './custom-stats';
 import { getPlayerCurrentPhase, getTotalPhases } from './round-entry';
+import { primeSpeech, speak } from './speech';
 import { showToast } from './toast';
 import type { Game, Match, Player, ScoreEntry } from './types';
 
@@ -46,6 +47,8 @@ const LS_SETTINGS_KEY = 'scorekeeper_round_comment_settings';
 export interface RoundCommentSettings {
   snark: number; // index into SNARK_LEVELS
   adultsOnly: boolean;
+  speak: boolean; // read comments aloud on this device
+  voiceURI: string; // '' = the device's default voice
 }
 
 export function loadRoundCommentSettings(): RoundCommentSettings {
@@ -56,6 +59,8 @@ export function loadRoundCommentSettings(): RoundCommentSettings {
   return {
     snark: saved?.snark !== undefined && SNARK_LEVELS[saved.snark] ? saved.snark : 1,
     adultsOnly: saved?.adultsOnly === true,
+    speak: saved?.speak !== false,
+    voiceURI: typeof saved?.voiceURI === 'string' ? saved.voiceURI : '',
   };
 }
 
@@ -167,6 +172,12 @@ function describeRound(match: Match, game: Game, players: Player[], entries: Sco
   });
 }
 
+/** Call synchronously in the tap that saves a round, before any await, so the
+ *  phone allows the comment to be read aloud when it arrives. */
+export function prepareRoundComment(): void {
+  if (loadApiKey() && loadRoundCommentSettings().speak) primeSpeech();
+}
+
 /** Ask Claude for a comment on the latest round and store it on the match.
  *  Fire and forget: never throws, and does nothing without an API key. */
 export async function postRoundComment(matchId: number): Promise<void> {
@@ -224,6 +235,12 @@ export async function postRoundComment(matchId: number): Promise<void> {
     const now = await getScoreEntriesForMatch(matchId);
     if (roundKey(now, latestRound(now)) !== key) return;
     await setRoundComment(matchId, { key, text });
+
+    // Read settings now, so switching the voice off while waiting is respected.
+    const settings = loadRoundCommentSettings();
+    if (settings.speak) {
+      speak(text, settings.voiceURI, () => showToast('This device blocked reading the comment aloud', 'info'));
+    }
   } catch (err) {
     console.warn('[round-comment] Skipped:', err);
   }

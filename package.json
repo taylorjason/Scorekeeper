@@ -16,7 +16,7 @@
     "@fontsource/nunito": "^6.0.2",
     "chart.js": "^4.4.3",
     "dexie": "^3.2.7",
-    "firebase": "^12.13.0",
+    "firebase": "^13.5.1",
     "qrcode": "^1.5.4"
   },
   "devDependencies": {

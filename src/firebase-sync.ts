@@ -1,15 +1,15 @@
 import type { FirebaseRoomConfig, AppData } from './types';
 import { exportAll, rewriteAll } from './db';
 import {
-  canonical, changes, guessBase, mergeData, sameRecords,
+  canonical, emptyRecords, guessBase, mergeData, sameRecords,
   type Conflict, type MergeResult, type Records, type Side,
 } from './merge';
+import { changedRecords, joinRecords, splitRecords, type RoomRecord } from './room-records';
 import { IS_PREVIEW, scopedName, storage } from './storage';
-import { loadBase, saveBackup, saveBase } from './sync-store';
+import { loadBase, saveBackup, saveBase, type SyncBase } from './sync-store';
 import { InvalidDataError, validateAppData } from './validate';
 
 const ROOM_CONFIG_KEY = 'scorekeeper_firebase_room';
-const DEVICE_ID_KEY = 'scorekeeper_device_id';
 
 // Hardcoded — Firebase API keys are public identifiers, not secrets.
 // Security is enforced by Firestore Rules (auth required).
@@ -19,29 +19,7 @@ const DEFAULT_FIREBASE_CONFIG = {
   appId: '1:762963882089:web:68bafeb234d5d05f5d32f8',
 };
 
-// ─── Device ID ───────────────────────────────────────────────────────────────
-
-function generateUUID(): string {
-  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
-    return crypto.randomUUID();
-  }
-  // Fallback for older mobile WebKit
-  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, c => {
-    const r = (crypto.getRandomValues(new Uint8Array(1))[0] & 0xf) | (c === 'x' ? 0 : 0x8);
-    return r.toString(16);
-  });
-}
-
-function getDeviceId(): string {
-  let id = storage.getItem(DEVICE_ID_KEY);
-  if (!id) {
-    id = generateUUID();
-    storage.setItem(DEVICE_ID_KEY, id);
-  }
-  return id;
-}
-
-// ─── Config persistence ───────────────────────────────────────────────────────
+// ─── Room on this device ──────────────────────────────────────────────────────
 
 export function getRoomConfig(): FirebaseRoomConfig | null {
   if (IS_PREVIEW) return null;
@@ -144,35 +122,25 @@ function setStatus(status: SyncStatus): void {
   window.dispatchEvent(new CustomEvent(SYNC_STATUS));
 }
 
-// ─── Room document ────────────────────────────────────────────────────────────
+// ─── Room contents ────────────────────────────────────────────────────────────
 //
-// One document holds everything. Older versions of the app overwrite it as a
-// whole and leave out `rev`, so a revision is recognized by all three fields.
+//   rooms2/{roomId}                 { rev, updatedAt }
+//   rooms2/{roomId}/records/{name}  { rev, kind, data, scores } or { rev, kind, deleted }
+//
+// Every save is one transaction: it writes the records that changed and raises
+// `rev` by one, there and in those records. So a device can fetch exactly what
+// changed since the revision it knows, and notices when another one was faster.
+//
+// Until 2027 a room was a single document, rooms/{roomId}. It is copied over the
+// first time a device opens it, and marked `moved` so that nobody changes it since.
 
-interface RoomDoc {
-  data: Records;
-  token: string;
-  rev: number | null;
-}
+interface Room { rev: number; data: Records }
+interface RoomDoc { rev: number }
+type StoredRecord = RoomRecord & { rev: number; deleted?: true };
+interface OldRoom { appData: unknown; moved?: true }
 
-interface RawRoom { appData: unknown; updatedAt?: unknown; updatedByDevice?: unknown; rev?: unknown }
-
-function tokenOf(raw: RawRoom): string {
-  return [raw.updatedAt, raw.updatedByDevice, raw.rev].map(v => String(v ?? '')).join('|');
-}
-
-function parseRoom(raw: RawRoom): RoomDoc {
-  const { players, games, gameNights, matches, scoreEntries } = validateAppData(raw.appData);
-  return {
-    data: { players, games, gameNights, matches, scoreEntries },
-    token: tokenOf(raw),
-    rev: typeof raw.rev === 'number' ? raw.rev : null,
-  };
-}
-
-function toAppData(data: Records): AppData {
-  return { ...data, exportedAt: Date.now(), version: '1.0.0' };
-}
+/** Revisions this device knows from the old format don't count. */
+const knownRev = (base: SyncBase | null): number => (base && /^\d+$/.test(base.token) ? Number(base.token) : 0);
 
 // ─── Connection ───────────────────────────────────────────────────────────────
 
@@ -209,32 +177,78 @@ function getClient(config: FirebaseRoomConfig): Promise<Client> {
   return _client;
 }
 
-async function readRoom({ fs, db }: Client, roomId: string): Promise<RoomDoc | null> {
-  // Not getDoc(): offline it can answer from memory, which looks like being in sync
-  const snapshot = await fs.getDocFromServer(fs.doc(db, 'rooms', roomId));
-  return snapshot.exists() ? parseRoom(snapshot.data() as RawRoom) : null;
+/** Read a room, or null if there is none. With what this device already has of
+ *  it, only the newer records are fetched. */
+async function readRoom(client: Client, roomId: string, base: SyncBase | null = null): Promise<Room | null> {
+  const { fs, db } = client;
+  // The FromServer versions: offline the others can answer from memory, which looks like being in sync
+  const snapshot = await fs.getDocFromServer(fs.doc(db, 'rooms2', roomId));
+  if (!snapshot.exists()) return null;
+  const { rev } = snapshot.data() as RoomDoc;
+  const since = knownRev(base) <= rev ? knownRev(base) : 0;
+  const records = splitRecords(since ? base!.data : emptyRecords());
+  let latest = rev;
+  const changed = await fs.getDocsFromServer(fs.query(fs.collection(db, 'rooms2', roomId, 'records'), fs.where('rev', '>', since)));
+  changed.forEach(d => {
+    const { rev: recordRev, kind, data, scores, deleted } = d.data() as StoredRecord;
+    latest = Math.max(latest, recordRev); // saved since the first read
+    if (deleted) records.delete(d.id);
+    else records.set(d.id, { kind, data, scores });
+  });
+  return { rev: latest, data: joinRecords(records) };
 }
 
-type WriteResult = { ok: true; token: string } | { ok: false; current: RoomDoc | null };
+async function readOldRoom({ fs, db }: Client, roomId: string): Promise<Records | null> {
+  const snapshot = await fs.getDocFromServer(fs.doc(db, 'rooms', roomId));
+  return snapshot.exists() ? oldRecords(snapshot.data() as OldRoom) : null;
+}
 
-/** Write the room only if it is still at `expected` (null: does not exist yet). */
-async function writeRoom({ fs, db }: Client, roomId: string, data: Records, expected: string | null): Promise<WriteResult> {
-  // Firestore rejects `undefined`; a JSON round trip strips it. Also makes sure
-  // this device never sends something other devices would refuse.
-  const appData = validateAppData(JSON.parse(JSON.stringify(toAppData(data))));
-  const ref = fs.doc(db, 'rooms', roomId);
+function toAppData(data: Records): AppData {
+  return { ...data, exportedAt: Date.now(), version: '1.0.0' };
+}
+
+function oldRecords(raw: OldRoom): Records {
+  const { players, games, gameNights, matches, scoreEntries } = validateAppData(raw.appData);
+  return { players, games, gameNights, matches, scoreEntries };
+}
+
+/** Read a room, and move it to the current format first if that is still to do. */
+async function openRoom(client: Client, roomId: string, base: SyncBase | null = null): Promise<Room | null> {
+  const room = await readRoom(client, roomId, base);
+  if (room) return room;
+  const { fs, db } = client;
+  await fs.runTransaction(db, async tx => {
+    const oldRef = fs.doc(db, 'rooms', roomId);
+    const [current, old] = [await tx.get(fs.doc(db, 'rooms2', roomId)), await tx.get(oldRef)];
+    if (current.exists() || !old.exists()) return;
+    putRecords(client, tx, roomId, changedRecords(emptyRecords(), oldRecords(old.data() as OldRoom)), 1);
+    tx.update(oldRef, { moved: true });
+  });
+  return readRoom(client, roomId);
+}
+
+function putRecords(
+  { fs, db }: Client, tx: import('firebase/firestore').Transaction, roomId: string,
+  records: Map<string, RoomRecord | null>, rev: number,
+): void {
+  tx.set(fs.doc(db, 'rooms2', roomId), { rev, updatedAt: Date.now() });
+  for (const [name, record] of records) {
+    const stored = record ?? { kind: name.split('-')[0], deleted: true };
+    // Firestore rejects `undefined`; a JSON round trip strips it
+    tx.set(fs.doc(db, 'rooms2', roomId, 'records', name), { ...JSON.parse(JSON.stringify(stored)) as object, rev });
+  }
+}
+
+/** Save what changed since `from`, or do nothing and return null if the room is
+ *  no longer at that revision. Revision 0 creates it. */
+async function writeRoom(client: Client, roomId: string, from: Room, to: Records): Promise<number | null> {
+  const { fs, db } = client;
+  joinRecords(splitRecords(to)); // never send something other devices would refuse
   return fs.runTransaction(db, async tx => {
-    const snapshot = await tx.get(ref);
-    const raw = snapshot.exists() ? snapshot.data() as RawRoom : null;
-    if ((raw && tokenOf(raw)) !== expected) return { ok: false, current: raw && parseRoom(raw) };
-    const next = {
-      appData,
-      updatedAt: Date.now(),
-      updatedByDevice: getDeviceId(),
-      rev: (typeof raw?.rev === 'number' ? raw.rev : 0) + 1,
-    };
-    tx.set(ref, next);
-    return { ok: true, token: tokenOf(next) };
+    const snapshot = await tx.get(fs.doc(db, 'rooms2', roomId));
+    if ((snapshot.exists() ? (snapshot.data() as RoomDoc).rev : 0) !== from.rev) return null;
+    putRecords(client, tx, roomId, changedRecords(from.data, to), from.rev + 1);
+    return from.rev + 1;
   });
 }
 
@@ -243,8 +257,8 @@ function describeError(err: unknown): string {
   const code = String((err as { code?: unknown })?.code ?? '').replace(/^.*\//, '');
   const message = err instanceof Error ? err.message : String(err);
   if (!navigator.onLine || code === 'unavailable' || code === 'network-request-failed') return 'This device is offline.';
-  if (code === 'permission-denied') return 'The room refused access.';
-  if (/maximum (allowed )?size|too large/i.test(message)) return 'The room is full. New scores are only on this device.';
+  if (code === 'permission-denied') return 'The room refused access. If this affects every device, the database rules need an update.';
+  if (/maximum (allowed )?size|too large/i.test(message)) return 'A match is too big to sync. Its new scores are only on this device.';
   if (code === 'resource-exhausted') return 'The sync service is over its limit for now.';
   return message;
 }
@@ -264,7 +278,7 @@ let _running: Promise<void> | null = null;
 let _again = false;
 let _timer: ReturnType<typeof setTimeout> | undefined;
 let _retryDelay = RETRY_MIN_MS;
-let _lastToken = '';
+let _lastRev = -1;
 let _choice: { conflicts: string; prefer: Side } | null = null;
 
 const conflictSet = (conflicts: Conflict[]): string => conflicts.map(c => c.key).sort().join('\n');
@@ -296,7 +310,7 @@ export function stopRoomSync(): void {
   _unsubscribe = null;
   _config = null;
   _choice = null;
-  _lastToken = '';
+  _lastRev = -1;
   _retryDelay = RETRY_MIN_MS;
   setStatus({ state: 'off' });
 }
@@ -369,9 +383,9 @@ async function syncOnce(config: FirebaseRoomConfig): Promise<void> {
   if (config !== _config) return;
   if (!_unsubscribe) {
     const { fs, db } = client;
-    _unsubscribe = fs.onSnapshot(fs.doc(db, 'rooms', config.roomId), snapshot => {
+    _unsubscribe = fs.onSnapshot(fs.doc(db, 'rooms2', config.roomId), snapshot => {
       if (snapshot.metadata.hasPendingWrites) return;
-      if (!snapshot.exists() || tokenOf(snapshot.data() as RawRoom) !== _lastToken) void sync();
+      if (!snapshot.exists() || (snapshot.data() as RoomDoc).rev !== _lastRev) void sync();
     }, err => {
       // The listener is dead after an error. The retry starts a new one.
       _unsubscribe = null;
@@ -384,24 +398,24 @@ async function syncOnce(config: FirebaseRoomConfig): Promise<void> {
 
 async function exchange(client: Client, config: FirebaseRoomConfig): Promise<void> {
   const { roomId } = config;
-  let room = await readRoom(client, roomId);
   for (let attempt = 0; attempt < 5; attempt++) {
+    const base = await loadBase(roomId);
+    const room = await openRoom(client, roomId, base);
     if (config !== _config) return;
     if (!room) { setStatus({ state: 'missing' }); return; }
 
-    const merged = await pull(config, room);
+    const merged = await pull(config, room, base);
     if (!merged) return; // waiting for a choice
-    _lastToken = room.token;
+    _lastRev = room.rev;
     if (sameRecords(merged, room.data)) return finish(config);
 
     setStatus({ state: 'pending' });
-    const result = await writeRoom(client, roomId, merged, room.token);
-    if (result.ok) {
-      await saveBase({ roomId, token: result.token, data: merged });
-      _lastToken = result.token;
+    const rev = await writeRoom(client, roomId, room, merged);
+    if (rev !== null) {
+      await saveBase({ roomId, token: String(rev), data: merged });
+      _lastRev = rev;
       return finish(config);
     }
-    room = result.current;
   }
   throw new Error('The room keeps changing. Trying again soon.');
 }
@@ -414,18 +428,15 @@ function finish(config: FirebaseRoomConfig): void {
 }
 
 /** Merge the room into this device. Returns the result, or null when a person has to choose. */
-async function pull(config: FirebaseRoomConfig, room: RoomDoc): Promise<Records | null> {
-  const saved = await loadBase(config.roomId);
+async function pull(config: FirebaseRoomConfig, room: Room, saved: SyncBase | null): Promise<Records | null> {
   let merge!: MergeResult;
-  let before!: Records;
   let changed = false;
   let undecided = false;
 
-  const reason = _choice ? 'Before two versions were combined' : !saved ? 'Before the first sync after an update' : null;
+  const reason = _choice ? 'Before two versions were combined' : !knownRev(saved) ? 'Before the first sync after an update' : null;
   if (reason) await saveBackup(reason, await exportAll());
 
   await rewriteAll(local => {
-    before = local;
     const base = saved?.data ?? guessBase(local, room.data, config.lastSync ?? 0);
     merge = mergeData(base, local, room.data);
     if (merge.conflicts.length > 0) {
@@ -442,22 +453,17 @@ async function pull(config: FirebaseRoomConfig, room: RoomDoc): Promise<Records 
   }
 
   _choice = null;
-  // Old versions of the app can drop scores from the room without meaning to
-  if (room.rev === null && removesScores(before, merge.data)) {
-    await saveBackup('Before scores were removed by a device with an old app version', toAppData(before));
-  }
-
-  await saveBase({ roomId: config.roomId, token: room.token, data: room.data });
-  if (changed) {
-    window.dispatchEvent(new CustomEvent<RemoteUpdate>(REMOTE_UPDATED, { detail: { movedMatches: merge.movedMatches } }));
+  await saveBase({ roomId: config.roomId, token: String(room.rev), data: room.data });
+  if (changed || merge.restored.length > 0) {
+    window.dispatchEvent(new CustomEvent<RemoteUpdate>(REMOTE_UPDATED, { detail: { movedMatches: merge.movedMatches, restored: merge.restored } }));
   }
   return merge.data;
 }
 
-export interface RemoteUpdate { movedMatches: Map<number, number> }
-
-function removesScores(before: Records, after: Records): boolean {
-  return changes(before, after).scoreEntries.remove.length > 0;
+export interface RemoteUpdate {
+  movedMatches: Map<number, number>;
+  /** Matches that were deleted on one device but kept, because another one changed them. */
+  restored: string[];
 }
 
 /** Answer the conflict that getSyncStatus() reports. */
@@ -480,7 +486,8 @@ export async function syncNow(): Promise<{ ok: boolean; message: string }> {
 
 /** Look at a room without changing anything here or there. */
 export async function peekRoom(roomId: string): Promise<Records | null> {
-  return (await readRoom(await getClient({ roomId }), roomId))?.data ?? null;
+  const client = await getClient({ roomId });
+  return (await readRoom(client, roomId))?.data ?? readOldRoom(client, roomId);
 }
 
 /** `replace`: take the room's data. `merge`: combine both. `create`: start a new
@@ -491,21 +498,19 @@ export async function joinRoom(
 ): Promise<{ conflicts: Conflict[] }> {
   const client = await getClient({ roomId });
   if (how.mode === 'create' && !isLongRoomId(roomId)) throw new Error('New rooms need a long ID.');
-  const room = await readRoom(client, roomId);
+  const room = await openRoom(client, roomId);
   let data: Records;
-  let token: string;
-  let agreed: Records;
+  let agreed: Room;
 
   if (how.mode === 'create') {
     if (room) throw new Error('That room exists by now. Try again to join it.');
-    const result = await writeRoom(client, roomId, how.localData, null);
-    if (!result.ok) throw new Error('That room exists by now. Try again to join it.');
-    data = agreed = how.localData;
-    token = result.token;
+    const rev = await writeRoom(client, roomId, { rev: 0, data: emptyRecords() }, how.localData);
+    if (rev === null) throw new Error('That room exists by now. Try again to join it.');
+    data = how.localData;
+    agreed = { rev, data };
   } else {
     if (!room) throw new Error('That room no longer exists.');
-    agreed = room.data;
-    token = room.token;
+    agreed = room;
     data = room.data;
     if (how.mode === 'merge') {
       const merge = mergeData(null, how.localData, room.data, how.prefer);
@@ -520,7 +525,7 @@ export async function joinRoom(
   let before!: Records;
   await rewriteAll(local => { before = local; return data; });
   if (!sameRecords(before, data)) await saveBackup(`Before joining room ${roomId}`, toAppData(before));
-  await saveBase({ roomId, token, data: agreed });
+  await saveBase({ roomId, token: String(agreed.rev), data: agreed.data });
   saveRoomConfig({ roomId, lastSync: Date.now() });
   startRoomSync();
   return { conflicts: [] };

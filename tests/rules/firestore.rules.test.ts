@@ -1,7 +1,8 @@
 // Tests firestore.rules on the local emulator. Run with `npm run test:rules`.
 import { beforeEach, describe, expect, it } from 'vitest';
 import { generateRoomId } from '../../src/firebase-sync';
-import { appData, rounds } from '../fixtures';
+import { splitRecords } from '../../src/room-records';
+import { appData, match, records, rounds } from '../fixtures';
 
 const HOST = `http://127.0.0.1:${process.env['FIRESTORE_EMULATOR_PORT']}`;
 const ROOT = 'projects/demo-scorekeeper/databases/(default)/documents';
@@ -28,8 +29,15 @@ const call = async (method: string, path: string, auth: string | null, body?: un
   body: body === undefined ? undefined : JSON.stringify(body),
 })).status;
 
-const write = (path: string, data: object, exists: boolean, auth: string | null = USER) =>
-  call('POST', `v1/${ROOT}:commit`, auth, { writes: [{ update: { name: `${ROOT}/${path}`, fields: fields(data) }, currentDocument: { exists } }] });
+type Write = [path: string, data: object, exists: boolean, only?: string[]];
+const commit = (writes: Write[], auth: string | null = USER) => call('POST', `v1/${ROOT}:commit`, auth, {
+  writes: writes.map(([path, data, exists, only]) => ({
+    update: { name: `${ROOT}/${path}`, fields: fields(data) },
+    ...(only ? { updateMask: { fieldPaths: only } } : {}),
+    currentDocument: { exists },
+  })),
+});
+const write = (path: string, data: object, exists: boolean, auth: string | null = USER) => commit([[path, data, exists]], auth);
 const create = (id: string, data: object = room(), auth: string | null = USER) => write(`rooms/${id}`, data, false, auth);
 const update = (id: string, data: object = room({ rev: 2 }), auth: string | null = USER) => write(`rooms/${id}`, data, true, auth);
 const get = (path: string, auth: string | null = USER) => call('GET', `v1/${ROOT}/${path}`, auth);
@@ -43,7 +51,97 @@ beforeEach(async () => {
   id = generateRoomId();
 });
 
+const player = (extra: object = {}) => ({ rev: 1, kind: 'players', data: appData().players[0], ...extra });
+/** Everything the app writes for a new room. */
+const newRoom = (roomId: string, data = appData()): Write[] => [
+  [`rooms2/${roomId}`, { rev: 1, updatedAt: 5 }, false],
+  ...[...splitRecords(records(data))].map(([name, r]): Write => [`rooms2/${roomId}/records/${name}`, { ...r, rev: 1 }, false]),
+];
+const mark = (roomId: string): Write => [`rooms/${roomId}`, { moved: true }, true, ['moved']];
+const query = (parent: string, auth: string | null = USER) => call('POST', `v1/${ROOT}${parent}:runQuery`, auth, { structuredQuery: {
+  from: [{ collectionId: parent ? 'records' : 'rooms2' }],
+  where: { fieldFilter: { field: { fieldPath: 'rev' }, op: 'GREATER_THAN', value: { integerValue: '0' } } },
+} });
+
 describe('a room', () => {
+  it('can be created, read and changed by anyone who is signed in and has its ID', async () => {
+    expect(await commit(newRoom(id))).toBe(OK);
+    expect(await get(`rooms2/${id}`)).toBe(OK);
+    expect(await query(`/rooms2/${id}`)).toBe(OK);
+    expect(await commit([[`rooms2/${id}`, { rev: 2, updatedAt: 6 }, true], [`rooms2/${id}/records/players-1`, player({ rev: 2 }), true]])).toBe(OK);
+    expect(await commit([[`rooms2/${id}/records/players-1`, { rev: 3, kind: 'players', deleted: true }, true]])).toBe(OK);
+  });
+
+  it('is closed to someone who is not signed in', async () => {
+    expect(await commit(newRoom(id), null)).toBe(DENIED);
+    await commit(newRoom(id));
+    expect(await get(`rooms2/${id}`, null)).toBe(DENIED);
+    expect(await query(`/rooms2/${id}`, null)).toBe(DENIED);
+    expect(await write(`rooms2/${id}/records/players-1`, player({ rev: 2 }), true, null)).toBe(DENIED);
+  });
+
+  it('can not be listed or deleted, and neither can its records', async () => {
+    await commit(newRoom(id));
+    expect(await get('rooms2')).toBe(DENIED);
+    expect(await query('')).toBe(DENIED);
+    expect(await call('DELETE', `v1/${ROOT}/rooms2/${id}`, USER)).toBe(DENIED);
+    expect(await call('DELETE', `v1/${ROOT}/rooms2/${id}/records/players-1`, USER)).toBe(DENIED);
+  });
+
+  it('can hold more than one document can, in one save', async () => {
+    const ids = Array.from({ length: 300 }, (_, i) => i + 1);
+    const big = appData({
+      matches: ids.map(n => match(n)),
+      scoreEntries: ids.flatMap(n => rounds(n, [1, 2], Array.from({ length: 20 }, () => [1, 2]), n * 100)),
+    });
+    expect(await commit(newRoom(id, big))).toBe(OK);
+  });
+
+  it('needs a long ID and starts at the first revision', async () => {
+    expect(await commit(newRoom('friday'))).toBe(DENIED);
+    expect(await write(`rooms2/${id}`, { rev: 2, updatedAt: 5 }, false)).toBe(DENIED);
+  });
+
+  it('only accepts the next revision', async () => {
+    await commit(newRoom(id));
+    for (const rev of [1, 3]) expect(await write(`rooms2/${id}`, { rev, updatedAt: 6 }, true)).toBe(DENIED);
+    expect(await write(`rooms2/${id}/records/players-1`, player(), true)).toBe(DENIED);
+  });
+
+  it.each<[string, object, string?]>([
+    ['extra fields', player({ extra: 1 })],
+    ['no revision', { ...player(), rev: undefined }],
+    ['an unknown kind', player({ kind: 'files' }), 'files-1'],
+    ['another kind than its name says', player({ kind: 'games' })],
+    ['data as text', player({ data: 'x' })],
+    ['scores on a player', player({ scores: [] })],
+    ['scores as text', { rev: 1, kind: 'matches', scores: 'x' }, 'matches-1'],
+    ['nothing in it', { rev: 1, kind: 'players' }],
+    ['contents although deleted', player({ deleted: true })],
+    ['a name that is not an ID', player(), 'players-x'],
+  ])('refuses a record with %s', async (_, data, name = 'players-1') => {
+    expect(await write(`rooms2/${id}/records/${name}`, data, false)).toBe(DENIED);
+  });
+});
+
+describe('moving an old room', () => {
+  it('works with a short ID, and freezes the old one', async () => {
+    const { rev: _, ...old } = room();
+    await create('friday', old, OWNER);
+    expect(await commit([...newRoom('friday'), mark('friday')])).toBe(OK);
+    expect(await get('rooms/friday')).toBe(OK);
+    expect(await update('friday', old)).toBe(DENIED);
+    expect(await update('friday', room())).toBe(DENIED);
+  });
+
+  it('can not mark a room as moved without the new one, or change it on the way', async () => {
+    await create(id);
+    expect(await commit([mark(id)])).toBe(DENIED);
+    expect(await commit([...newRoom(id), [`rooms/${id}`, { ...room({ rev: 2 }), moved: true }, true]])).toBe(DENIED);
+  });
+});
+
+describe('a room in the old format', () => {
   it('can be created, read and updated by anyone who is signed in and has its ID', async () => {
     expect(await create(id)).toBe(OK);
     expect(await get(`rooms/${id}`)).toBe(OK);

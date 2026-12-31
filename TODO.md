@@ -1,13 +1,13 @@
 # Scorekeeper TODO
 
 ## Next
-- [ ] Redesign room sync (one record per document, globally unique IDs). Design first.
 - [ ] Host previews on another address than the live app
 
 ## In Progress
 
 ## Completed
 
+- [x] Room sync with one document per record and IDs that are unique across devices
 - [x] Duplicate players, games and matches from a double tap
 - [x] Add matches to a game night after it has started
 - [x] Phase 10 scoring

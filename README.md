@@ -102,7 +102,7 @@ Share scores across devices during a game night using a Room ID — no account o
 
 The Room ID is the only key to a room: anyone who has it can see and change the scores. New rooms get a long random ID. If yours is short, **Settings → Sync** offers to move everything to a new room.
 
-`firestore.rules` holds the access rules for the Firebase project. They are not deployed automatically. `npm run test:rules` tests them against the Firestore emulator, which needs Java 11 or newer.
+`firestore.rules` holds the access rules for the Firebase project. They are not deployed automatically, and room sync needs them: paste them into **Firebase console → Firestore Database → Rules** and publish. `npm run test:rules` tests them against the Firestore emulator, which needs Java 11 or newer.
 
 ---
 

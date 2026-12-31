@@ -11,6 +11,8 @@ export class FakeFirestore {
   docs = new Map<string, Doc>();
   online = true;
   writes = 0;
+  /** Records returned by queries. */
+  reads = 0;
   /** Runs once, between a transaction's read and its write. */
   duringTransaction: (() => void) | null = null;
   private listeners = new Map<string, Set<(s: Snap) => void>>();
@@ -21,13 +23,13 @@ export class FakeFirestore {
   }
 
   /** Write as any other device would. */
-  put(path: string, data: Doc): void {
+  put(path: string, data: Doc, notify = true): void {
     if (JSON.stringify(data).length > MAX_DOC_BYTES) {
       throw Object.assign(new Error('Document exceeds the maximum allowed size of 1,048,576 bytes.'), { code: 'invalid-argument' });
     }
     this.docs.set(path, clone(data));
     this.writes++;
-    this.notify(path);
+    if (notify) this.notify(path);
   }
 
   notify(path: string): void {
@@ -44,6 +46,13 @@ export class FakeFirestore {
     if (!this.online) throw Object.assign(new Error('Failed to get document because the client is offline.'), { code: 'unavailable' });
   }
 
+  /** Documents directly in a collection. */
+  list(collection: string): [string, Doc][] {
+    const prefix = `${collection}/`;
+    return [...this.docs].filter(([p]) => p.startsWith(prefix) && !p.slice(prefix.length).includes('/'))
+      .map(([p, d]) => [p.slice(prefix.length), clone(d)]);
+  }
+
   /** Replace the Firebase modules for everything imported after this call. */
   install(): void {
     type Ref = { path: string };
@@ -58,7 +67,15 @@ export class FakeFirestore {
       initializeFirestore: () => ({}),
       doc: (_db: unknown, ...parts: string[]): Ref => ({ path: parts.join('/') }),
       getDocFromServer: async (ref: Ref) => { this.requireOnline(); return this.snap(ref.path); },
-      setDoc: async (ref: Ref, data: Doc) => { this.requireOnline(); this.put(ref.path, data); },
+      collection: (_db: unknown, ...parts: string[]): Ref => ({ path: parts.join('/') }),
+      where: (field: string, _op: '>', value: number) => ({ field, value }),
+      query: (ref: Ref, { field, value }: { field: string; value: number }) => ({ ...ref, field, value }),
+      getDocsFromServer: async ({ path, field, value }: Ref & { field: string; value: number }) => {
+        this.requireOnline();
+        const found = this.list(path).filter(([, d]) => (d[field] as number) > value).map(([id, d]) => ({ id, data: () => d }));
+        this.reads += found.length;
+        return found;
+      },
       onSnapshot: (ref: Ref, cb: (s: Snap) => void) => {
         const set = this.listeners.get(ref.path) ?? new Set();
         this.listeners.set(ref.path, set.add(cb));
@@ -73,13 +90,15 @@ export class FakeFirestore {
           const result = await fn({
             get: async (ref: Ref) => { versions.set(ref.path, this.docs.get(ref.path)); return this.snap(ref.path); },
             set: (ref: Ref, data: Doc) => { pending.push([ref.path, data]); },
+            update: (ref: Ref, data: Doc) => { pending.push([ref.path, { ...this.docs.get(ref.path), ...data }]); },
           });
           const hook = this.duringTransaction;
           this.duringTransaction = null;
           hook?.();
           this.requireOnline();
           if ([...versions].some(([p, v]) => this.docs.get(p) !== v)) continue;
-          for (const [p, d] of pending) this.put(p, d);
+          for (const [p, d] of pending) this.put(p, d, false);
+          for (const [p] of pending) this.notify(p);
           return result;
         }
         throw Object.assign(new Error('Too much contention'), { code: 'aborted' });

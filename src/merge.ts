@@ -1,5 +1,6 @@
 // Three-way merge of the whole data set: what this device has, what the room
 // has, and the last copy both agreed on (the base). Pure functions, no storage.
+import { newId } from './ids';
 import { computeWinnerIds, DEFAULT_RULES, winnerFields } from './ranking';
 import type { AppData, Game, Match, Player, ScoreEntry } from './types';
 
@@ -24,6 +25,8 @@ export interface MergeResult {
   conflicts: Conflict[];
   /** Matches of this device that got a new ID, old → new. */
   movedMatches: Map<number, number>;
+  /** Matches deleted on one side but kept, because the other side changed them. */
+  restored: string[];
 }
 
 export function emptyRecords(): Records {
@@ -82,7 +85,6 @@ function separateIds(base: Records, local: Records, remote: Records) {
 
   for (const t of TABLES) {
     const b = byId(base[t] as Row[]), l = byId(local[t] as Row[]), r = byId(remote[t] as Row[]);
-    let next = Math.max(0, ...b.keys(), ...l.keys(), ...r.keys()) + 1;
     const isShared = (id: number) => b.has(id) || (l.has(id) && r.has(id) && sameThing(t, l.get(id)!, r.get(id)!));
 
     for (const [id, row] of l) {
@@ -97,7 +99,7 @@ function separateIds(base: Records, local: Records, remote: Records) {
           continue;
         }
       }
-      if (r.has(id)) moved[t].set(id, next++);
+      if (r.has(id)) moved[t].set(id, newId());
     }
   }
 
@@ -195,8 +197,9 @@ export function mergeData(base: Records | null, localIn: Records, remote: Record
     }
   };
 
-  // Matches deleted on one side but scored or changed on the other: keep or drop
-  // the match together with its scores.
+  // A match deleted on one side stays deleted, with its scores, unless the other
+  // side scored or changed it: then all of it is kept.
+  const restored: string[] = [];
   const wholeMatch = new Map<number, Side>();
   const unit = (d: Records, id: number) => {
     const m = d.matches.find(x => x.id === id);
@@ -207,8 +210,9 @@ export function mergeData(base: Records | null, localIn: Records, remote: Record
     const onLocal = localMatches.has(m.id!), onRemote = remoteMatches.has(m.id!);
     if (onLocal === onRemote) continue;
     const kept = onLocal ? local : remote;
-    if (same(unit(kept, m.id!), unit(b, m.id!))) wholeMatch.set(m.id!, onLocal ? 'remote' : 'local');
-    else wholeMatch.set(m.id!, clash(`${matchLabel(m.id!)} (deleted on one device)`, unit(local, m.id!), unit(remote, m.id!)));
+    const deleted = same(unit(kept, m.id!), unit(b, m.id!));
+    wholeMatch.set(m.id!, onLocal === deleted ? 'remote' : 'local');
+    if (!deleted) restored.push(matchLabel(m.id!));
   }
 
   const data = emptyRecords();
@@ -242,7 +246,7 @@ export function mergeData(base: Records | null, localIn: Records, remote: Record
   const baseMatches = byId(b.matches);
   for (const m of data.matches) {
     const need: [TableName, number][] = [['gameNights', m.gameNightId]];
-    if (!same(m, baseMatches.get(m.id!))) need.push(['games', m.gameId], ...m.playerIds.map(id => ['players', id] as [TableName, number]));
+    if (!same(m, baseMatches.get(m.id!)) || wholeMatch.has(m.id!)) need.push(['games', m.gameId], ...m.playerIds.map(id => ['players', id] as [TableName, number]));
     for (const [t, id] of need) {
       const rows = data[t] as Row[];
       if (rows.some(x => x.id === id)) continue;
@@ -264,7 +268,7 @@ export function mergeData(base: Records | null, localIn: Records, remote: Record
 
   // One entry can report several clashing fields
   const unique = [...new Map(conflicts.map(c => [c.key, c])).values()];
-  return { data, conflicts: prefer ? [] : unique, movedMatches };
+  return { data, conflicts: prefer ? [] : unique, movedMatches, restored };
 }
 
 /** Two devices saving the same round of a match each add their own entries for it. */

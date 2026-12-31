@@ -4,12 +4,52 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
     // Everything that isn't allowed here is denied: other paths, listing rooms
-    // (it would give away their IDs) and deleting them.
+    // (it would give away their IDs) and deleting anything.
+    match /rooms2/{roomId} {
+      allow get: if signedIn();
+      // A new room needs a long ID. One from before that rule keeps its short ID.
+      allow create: if signedIn() && isRoom(request.resource.data) && request.resource.data.rev == 1
+        && (isLongId(roomId) || exists(/databases/$(database)/documents/rooms/$(roomId)));
+      // Every save builds on the latest one
+      allow update: if signedIn() && isRoom(request.resource.data) && request.resource.data.rev == resource.data.rev + 1;
+
+      match /records/{name} {
+        allow read: if signedIn();
+        allow create: if signedIn() && isRecord(name, request.resource.data);
+        allow update: if signedIn() && isRecord(name, request.resource.data) && request.resource.data.rev > resource.data.rev;
+      }
+    }
+
+    // Rooms from before 2027, in one document. App versions from that time can
+    // still use them until the room is moved to rooms2.
     match /rooms/{roomId} {
       allow get: if signedIn();
-      allow create: if signedIn() && isLongId(roomId) && isRoom(request.resource.data);
-      // Rooms with a short ID from before this rule keep working
-      allow update: if signedIn() && isRoom(request.resource.data) && isNewer(request.resource.data, resource.data);
+      allow create: if signedIn() && isLongId(roomId) && isOldRoom(request.resource.data);
+      allow update: if signedIn() && !('moved' in resource.data)
+        && ((isOldRoom(request.resource.data) && isNewer(request.resource.data, resource.data)) || isMove(roomId));
+    }
+
+    function isRoom(room) {
+      return room.keys().hasOnly(['rev', 'updatedAt'])
+        && room.rev is int
+        && room.updatedAt is number;
+    }
+
+    function isRecord(name, record) {
+      return record.keys().hasOnly(['rev', 'kind', 'data', 'scores', 'deleted'])
+        && record.rev is int && record.rev > 0
+        && record.kind in ['players', 'games', 'gameNights', 'matches']
+        && name.matches('^' + record.kind + '-[1-9][0-9]{0,15}$')
+        && (!('deleted' in record) || (record.deleted == true && record.keys().hasOnly(['rev', 'kind', 'deleted'])))
+        && (!('data' in record) || record.data is map)
+        && ('scores' in record ? record.kind == 'matches' && isList(record.scores, 20000) : 'data' in record || 'deleted' in record);
+    }
+
+    // The only change is the mark, and the new room is saved with it
+    function isMove(roomId) {
+      return request.resource.data.diff(resource.data).affectedKeys().hasOnly(['moved'])
+        && request.resource.data.moved == true
+        && existsAfter(/databases/$(database)/documents/rooms2/$(roomId));
     }
 
     function signedIn() {
@@ -21,7 +61,7 @@ service cloud.firestore {
       return id.matches('^[A-Za-z0-9_-]{22,128}$');
     }
 
-    function isRoom(room) {
+    function isOldRoom(room) {
       return room.keys().hasOnly(['appData', 'updatedAt', 'updatedByDevice', 'rev'])
         && room.keys().hasAll(['appData', 'updatedAt', 'updatedByDevice'])
         && room.updatedAt is number

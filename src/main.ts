@@ -245,7 +245,8 @@ async function joinFromLink(roomId: string): Promise<void> {
 /** main.ts owns the room connection; views only react to its events. */
 function bindSync(): void {
   window.addEventListener(REMOTE_UPDATED, e => {
-    const { movedMatches } = (e as CustomEvent<RemoteUpdate>).detail;
+    const { movedMatches, restored } = (e as CustomEvent<RemoteUpdate>).detail;
+    if (restored.length > 0) showToast(`Kept although deleted on one device, because it has newer scores: ${restored.join('; ')}`, 'info');
     const current = getCurrentRoute();
     const moved = movedMatches.get(Number(current.params['id']));
     if (moved !== undefined) {

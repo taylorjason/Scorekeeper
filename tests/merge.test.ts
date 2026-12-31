@@ -49,7 +49,7 @@ describe('mergeData', () => {
     });
     const { data, conflicts, movedMatches } = mergeData(base(), add('Mine', 100, [71, 72]), add('Theirs', 200, [81, 82]));
     expect(conflicts).toEqual([]);
-    expect(movedMatches).toEqual(new Map([[2, 3]]));
+    expect([...movedMatches.keys()]).toEqual([2]);
     const night = (title: string) => data.gameNights.find(n => n.title === title)!;
     const scoresOf = (title: string) => {
       const m = data.matches.find(x => x.gameNightId === night(title).id)!;
@@ -90,14 +90,16 @@ describe('mergeData', () => {
     expect(values(mergeData(base(), local, other, 'remote').data)).toEqual([3, 5, 8, 10, 40, 41]);
   });
 
-  it('asks before dropping a match that was scored elsewhere', () => {
+  it('keeps a deleted match that was scored elsewhere', () => {
     const scored = edit(d => { d.scoreEntries.push(...round(3, [30, 31], 5)); });
     const deleted = edit(d => { d.matches = []; d.scoreEntries = []; d.gameNights = []; });
-    expect(mergeData(base(), scored, deleted).conflicts).toHaveLength(1);
-    const kept = mergeData(base(), scored, deleted, 'local').data;
-    expect(values(kept)).toEqual([3, 5, 8, 10, 30, 31]);
-    expect(kept.gameNights).toHaveLength(1);
-    expect(mergeData(base(), scored, deleted, 'remote').data.scoreEntries).toEqual([]);
+    for (const [local, remote] of [[scored, deleted], [deleted, scored]]) {
+      const { data: kept, conflicts, restored } = mergeData(base(), local, remote);
+      expect(conflicts).toEqual([]);
+      expect(restored).toEqual(['Dice, Friday']);
+      expect(values(kept)).toEqual([3, 5, 8, 10, 30, 31]);
+      expect(kept.gameNights).toHaveLength(1);
+    }
     expect(mergeData(base(), base(), deleted)).toMatchObject({ conflicts: [], data: { matches: [], scoreEntries: [] } });
   });
 

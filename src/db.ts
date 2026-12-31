@@ -1,4 +1,5 @@
 import Dexie, { type Table } from 'dexie';
+import { newId } from './ids';
 import { scopedName } from './storage';
 import { FALLBACK_COLOR, matchStart } from './utils';
 import { validateAppData } from './validate';
@@ -38,6 +39,11 @@ export class ScorekeeperDB extends Dexie {
 }
 
 export const db = new ScorekeeperDB();
+
+for (const name of TABLES) {
+  // Instead of the next number, which another device could hand out too
+  db.table<unknown, number>(name).hook('creating', id => id ?? newId());
+}
 
 export function notifyChange(): void {
   window.dispatchEvent(new CustomEvent('scorekeeper:datachanged'));

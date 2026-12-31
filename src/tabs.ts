@@ -6,7 +6,7 @@ import { scopedName } from './storage';
 type Detail = RemoteUpdate & { fromTab?: true };
 
 const announce = (movedMatches: RemoteUpdate['movedMatches'] = new Map()): void => {
-  window.dispatchEvent(new CustomEvent<Detail>(REMOTE_UPDATED, { detail: { movedMatches, fromTab: true } }));
+  window.dispatchEvent(new CustomEvent<Detail>(REMOTE_UPDATED, { detail: { movedMatches, restored: [], fromTab: true } }));
 };
 
 export function connectTabs(): void {

@@ -42,7 +42,7 @@ A mobile-first Progressive Web App for tracking board game scores, stats, and hi
 
 ### Prerequisites
 
-- Node.js 18+
+- Node.js 22.12+
 - npm 9+
 
 ### Run locally
@@ -53,6 +53,15 @@ npm run dev
 ```
 
 App runs at http://localhost:5173
+
+### Test
+
+```bash
+npm run typecheck
+npm test
+```
+
+Tests use an in-memory database and a fake Firestore, so they never touch real data. The same checks run on every pull request and before each deployment.
 
 ### Build for production
 

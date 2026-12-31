@@ -12,6 +12,7 @@
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.25.0",
+    "@fontsource/nunito": "^6.0.2",
     "chart.js": "^4.4.3",
     "dexie": "^3.2.7",
     "firebase": "^12.13.0",

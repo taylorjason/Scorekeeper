@@ -5,7 +5,7 @@ import {
 import { navigate } from '../router';
 import { tabStorage } from '../storage';
 import { showToast } from '../toast';
-import { escHtml, computeRoundDurations, formatDuration } from '../utils';
+import { escHtml, safeColor, computeRoundDurations, formatDuration } from '../utils';
 import { PlayerOrderPicker } from '../player-order';
 import type { GameNight, Match, Player, Game, ScoreEntry } from '../types';
 
@@ -126,15 +126,15 @@ export class History {
     const playerFilterBtns = [
       `<button class="tab-btn ${this.filterPlayerId === null ? 'active' : ''}" data-player-filter="null">All Players</button>`,
       ...this.allPlayers.map(p =>
-        `<button class="tab-btn ${this.filterPlayerId === p.id ? 'active' : ''}" data-player-filter="${p.id}">
-          <span class="player-dot" style="background:${p.color}"></span>
+        `<button class="tab-btn ${this.filterPlayerId === p.id ? 'active' : ''}" data-player-filter="${escHtml(p.id)}">
+          <span class="player-dot" style="background:${safeColor(p.color)}"></span>
           ${escHtml(p.displayName)}
         </button>`
       )
     ].join('');
 
     const gameOptions = this.allGames.map(g =>
-      `<option value="${g.id}" ${this.filterGameId === g.id ? 'selected' : ''}>${escHtml(g.name)}</option>`
+      `<option value="${escHtml(g.id)}" ${this.filterGameId === g.id ? 'selected' : ''}>${escHtml(g.name)}</option>`
     ).join('');
 
     const datePresets: [string, string][] = [['', 'All'], ['30d', '30d'], ['3mo', '3mo'], ['6mo', '6mo'], ['1yr', '1yr']];
@@ -225,10 +225,10 @@ export class History {
     const matchesHtml = matches.map(md => this.renderMatchDetail(md)).join('');
 
     return `
-      <div class="history-item ${isHighlighted ? 'highlighted' : ''}" id="night-${night.id}" data-night-id="${night.id}">
-        <div class="history-header" role="button" aria-expanded="false" aria-controls="night-body-${night.id}" tabindex="0" aria-label="Toggle ${escHtml(night.title)}">
+      <div class="history-item ${isHighlighted ? 'highlighted' : ''}" id="night-${escHtml(night.id)}" data-night-id="${escHtml(night.id)}">
+        <div class="history-header" role="button" aria-expanded="false" aria-controls="night-body-${escHtml(night.id)}" tabindex="0" aria-label="Toggle ${escHtml(night.title)}">
           <div>
-            <div class="history-date">${this.formatDate(night.date)}</div>
+            <div class="history-date">${escHtml(this.formatDate(night.date))}</div>
             <div class="history-title">${escHtml(night.title)}</div>
             <div class="history-meta">${meta}</div>
           </div>
@@ -238,15 +238,15 @@ export class History {
             <polyline points="6 9 12 15 18 9"></polyline>
           </svg>
         </div>
-        <div class="history-body ${isHighlighted ? 'open' : ''}" id="night-body-${night.id}">
+        <div class="history-body ${isHighlighted ? 'open' : ''}" id="night-body-${escHtml(night.id)}">
           ${night.notes ? `<p class="text-sm text-muted" style="padding: 0.5rem 0; font-style:italic">${escHtml(night.notes)}</p>` : ''}
           ${matchesHtml}
           <div style="padding-top:0.75rem; display:flex; justify-content:flex-end; gap:0.5rem; border-top: 1px solid var(--border); margin-top: 0.5rem">
-            ${activeMatches.length > 0 ? `<button class="btn btn-primary btn-sm resume-btn" data-match-id="${activeMatches[0].match.id}">Resume Match</button>` : ''}
-            <button class="btn btn-secondary btn-sm add-match-btn" data-night-id="${night.id}" aria-label="Add match to ${escHtml(night.title)}">
+            ${activeMatches.length > 0 ? `<button class="btn btn-primary btn-sm resume-btn" data-match-id="${escHtml(activeMatches[0].match.id)}">Resume Match</button>` : ''}
+            <button class="btn btn-secondary btn-sm add-match-btn" data-night-id="${escHtml(night.id)}" aria-label="Add match to ${escHtml(night.title)}">
               + Add Match
             </button>
-            <button class="btn btn-danger btn-sm delete-night-btn" data-night-id="${night.id}" aria-label="Delete ${escHtml(night.title)}">
+            <button class="btn btn-danger btn-sm delete-night-btn" data-night-id="${escHtml(night.id)}" aria-label="Delete ${escHtml(night.title)}">
               Delete Night
             </button>
           </div>
@@ -263,9 +263,9 @@ export class History {
     const scoresHtml = md.playerTotals.map((pt, i) => `
       <div class="flex items-center gap-2" style="padding: 3px 0">
         ${i === 0 && md.match.status === 'completed' ? '🏆' : ''}
-        <span class="player-dot" style="background:${pt.player.color}"></span>
+        <span class="player-dot" style="background:${safeColor(pt.player.color)}"></span>
         <span class="text-sm">${escHtml(pt.player.displayName)}</span>
-        <span class="text-sm font-semibold" style="margin-left:auto">${pt.total}</span>
+        <span class="text-sm font-semibold" style="margin-left:auto">${escHtml(pt.total)}</span>
       </div>
     `).join('');
 
@@ -280,8 +280,8 @@ export class History {
           ${statusBadge}
           ${md.winner ? `<span class="winner-label">🏆 ${escHtml(md.winner.displayName)}</span>` : ''}
           <span style="margin-left:auto;display:flex;gap:0.35rem;align-items:center">
-            ${hasRounds ? `<button class="btn btn-sm btn-secondary view-scores-btn" data-match-id="${md.match.id}" style="font-size:0.7rem;padding:2px 8px">📊 ${maxRound} round${maxRound !== 1 ? 's' : ''}</button>` : ''}
-            ${isCompleted ? `<button class="btn btn-sm btn-secondary reopen-match-btn" data-match-id="${md.match.id}" style="font-size:0.7rem;padding:2px 8px">↩ Re-open</button>` : ''}
+            ${hasRounds ? `<button class="btn btn-sm btn-secondary view-scores-btn" data-match-id="${escHtml(md.match.id)}" style="font-size:0.7rem;padding:2px 8px">📊 ${maxRound} round${maxRound !== 1 ? 's' : ''}</button>` : ''}
+            ${isCompleted ? `<button class="btn btn-sm btn-secondary reopen-match-btn" data-match-id="${escHtml(md.match.id)}" style="font-size:0.7rem;padding:2px 8px">↩ Re-open</button>` : ''}
           </span>
         </div>
         <div style="padding-left: 0.25rem">
@@ -300,7 +300,7 @@ export class History {
     const rounds = [...new Set(md.entries.map(e => e.roundNumber))].sort((a, b) => a - b);
 
     const roundLabel = (rn: number): string =>
-      labels && labels.length >= rn ? labels[rn - 1] : `Round ${rn}`;
+      labels && labels.length >= rn ? labels[rn - 1] : `Round ${escHtml(rn)}`;
 
     const isFirstOutFn = (note?: string): boolean => {
       if (note === 'first_out') return true;
@@ -315,9 +315,9 @@ export class History {
 
     // Header: players in match order
     const headerCells = md.players.map(p =>
-      `<th style="background:${p.color}22; border-bottom:2px solid ${p.color}">
+      `<th style="background:${safeColor(p.color)}22; border-bottom:2px solid ${safeColor(p.color)}">
         <div class="flex items-center gap-1 justify-center">
-          <span class="player-dot" style="background:${p.color}; flex-shrink:0"></span>
+          <span class="player-dot" style="background:${safeColor(p.color)}; flex-shrink:0"></span>
           <span>${escHtml(p.displayName)}</span>
           ${md.winner?.id === p.id ? ' 🏆' : ''}
         </div>
@@ -327,7 +327,7 @@ export class History {
     // Totals row
     const totalCells = md.players.map(p => {
       const pt = md.playerTotals.find(t => t.player.id === p.id);
-      return `<td class="score-table-footer">${pt?.total ?? 0}</td>`;
+      return `<td class="score-table-footer">${escHtml(pt?.total ?? 0)}</td>`;
     }).join('');
 
     // Running cumulative totals per round
@@ -355,19 +355,19 @@ export class History {
         if (isPhase10) {
           try {
             const data = JSON.parse(entry.note ?? '{}') as { phase?: number; completed?: boolean; firstOut?: boolean };
-            const phaseLabel = data.phase ? `Ph.${data.phase}` : '';
+            const phaseLabel = data.phase ? `Ph.${escHtml(data.phase)}` : '';
             const completedMark = data.completed ? ' ✓' : '';
             const foMark = data.firstOut ? ' ⚡' : '';
-            return `<td class="score-table-score">${phaseLabel}${completedMark}${foMark}<br><small>${entry.value}pts</small></td>`;
+            return `<td class="score-table-score">${phaseLabel}${completedMark}${foMark}<br><small>${escHtml(entry.value)}pts</small></td>`;
           } catch { /* fall through */ }
         }
         const fo = isFirstOutFn(entry.note);
-        return `<td class="score-table-score">${fo ? '⚡ ' : ''}${entry.value}</td>`;
+        return `<td class="score-table-score">${fo ? '⚡ ' : ''}${escHtml(entry.value)}</td>`;
       }).join('');
 
       const runCells = md.players.map(p => {
         const cum = runningTotals.get(rn)?.get(p.id!) ?? 0;
-        return `<td class="score-table-total">= ${cum}</td>`;
+        return `<td class="score-table-total">= ${escHtml(cum)}</td>`;
       }).join('');
 
       rowsHtml += `
@@ -422,13 +422,13 @@ export class History {
     if (existing) existing.remove();
 
     const gameOptions = this.allGames.map(g =>
-      `<option value="${g.id}">${escHtml(g.name)}</option>`
+      `<option value="${escHtml(g.id)}">${escHtml(g.name)}</option>`
     ).join('');
 
     const playerChecks = this.allPlayers.map(p => `
       <label class="flex items-center gap-2" style="padding:0.25rem 0; cursor:pointer">
-        <input type="checkbox" name="player" value="${p.id}" style="accent-color:${p.color}">
-        <span class="player-dot" style="background:${p.color}"></span>
+        <input type="checkbox" name="player" value="${escHtml(p.id)}" style="accent-color:${safeColor(p.color)}">
+        <span class="player-dot" style="background:${safeColor(p.color)}"></span>
         <span>${escHtml(p.displayName)}</span>
       </label>
     `).join('');

@@ -1,4 +1,5 @@
-import type { SyncConfig, AppData } from './types';
+import type { SyncConfig } from './types';
+import { validateAppData } from './validate';
 import { exportAll, importAll } from './db';
 import { storage } from './storage';
 
@@ -163,7 +164,7 @@ export async function syncFromGitHub(
 
     const fileData = await resp.json() as FileResponse;
     const decoded = decodeURIComponent(escape(atob(fileData.content.replace(/\n/g, ''))));
-    const remoteData = JSON.parse(decoded) as AppData;
+    const remoteData = validateAppData(JSON.parse(decoded)); // check before asking to overwrite
 
     const localData = await exportAll();
     const hasLocalData =

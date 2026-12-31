@@ -3,7 +3,7 @@ import {
 } from '../db';
 import { navigate } from '../router';
 import { showToast } from '../toast';
-import { escHtml } from '../utils';
+import { escHtml, safeColor } from '../utils';
 import {
   getTotalPhases, getPlayerCurrentPhase, applyFirstOutSelection, reorderPlayerRows, collectRoundEntries,
 } from '../round-entry';
@@ -77,26 +77,26 @@ export class ScoreInput {
         const phase = this.currentPhase(p);
         const isDone = phase > getTotalPhases(this.game?.roundLabels);
         if (isDone) return `
-          <div class="si-player" data-player-id="${p.id}" style="opacity:0.45">
-            <div class="si-player-bar" style="background:${p.color}"></div>
+          <div class="si-player" data-player-id="${escHtml(p.id)}" style="opacity:0.45">
+            <div class="si-player-bar" style="background:${safeColor(p.color)}"></div>
             <div class="si-player-info">
               <div class="si-player-name">${escHtml(p.displayName)}</div>
               <div class="si-player-sub">All phases done 🏆</div>
             </div>
           </div>`;
         return `
-          <div class="si-player" data-player-id="${p.id}">
-            <div class="si-player-bar" style="background:${p.color}"></div>
+          <div class="si-player" data-player-id="${escHtml(p.id)}">
+            <div class="si-player-bar" style="background:${safeColor(p.color)}"></div>
             <div class="si-player-info">
               <div class="si-player-name">${escHtml(p.displayName)}</div>
               <div class="si-player-sub">Phase ${phase}</div>
             </div>
             <div class="si-player-controls">
-              <input class="si-score-input" type="number" id="score-input-${p.id}"
+              <input class="si-score-input" type="number" id="score-input-${escHtml(p.id)}"
                 placeholder="0" min="0" step="5" inputmode="numeric"
                 aria-label="${escHtml(p.displayName)} penalty points" />
               <label class="si-checkbox-label">
-                <input type="checkbox" id="completed-${p.id}" style="width:22px;height:22px;accent-color:${p.color}">
+                <input type="checkbox" id="completed-${escHtml(p.id)}" style="width:22px;height:22px;accent-color:${safeColor(p.color)}">
                 <span>✓ Done</span>
               </label>
             </div>
@@ -105,12 +105,12 @@ export class ScoreInput {
 
       if (isFinishOrder) {
         return `
-          <div class="si-player" data-player-id="${p.id}">
-            <div class="si-player-bar" style="background:${p.color}"></div>
+          <div class="si-player" data-player-id="${escHtml(p.id)}">
+            <div class="si-player-bar" style="background:${safeColor(p.color)}"></div>
             <div class="si-player-info">
               <div class="si-player-name">${escHtml(p.displayName)}</div>
             </div>
-            <select class="si-order-select" id="score-input-${p.id}" aria-label="${escHtml(p.displayName)} position">
+            <select class="si-order-select" id="score-input-${escHtml(p.id)}" aria-label="${escHtml(p.displayName)} position">
               <option value="">Place</option>
               ${this.players.map((_, i) => `<option value="${i + 1}">${i + 1}${['st', 'nd', 'rd'][i] ?? 'th'}</option>`).join('')}
             </select>
@@ -118,12 +118,12 @@ export class ScoreInput {
       }
 
       return `
-        <div class="si-player" data-player-id="${p.id}">
-          <div class="si-player-bar" style="background:${p.color}"></div>
+        <div class="si-player" data-player-id="${escHtml(p.id)}">
+          <div class="si-player-bar" style="background:${safeColor(p.color)}"></div>
           <div class="si-player-info">
             <div class="si-player-name">${escHtml(p.displayName)}</div>
           </div>
-          <input class="si-score-input" type="number" id="score-input-${p.id}"
+          <input class="si-score-input" type="number" id="score-input-${escHtml(p.id)}"
             placeholder="0" step="1" inputmode="numeric"
             aria-label="${escHtml(p.displayName)} score" />
         </div>`;
@@ -134,7 +134,7 @@ export class ScoreInput {
         <div class="si-first-out-label">⚡ Who went out first?</div>
         <select class="si-first-out-select" id="first-out-select">
           <option value="">— none / unknown —</option>
-          ${this.players.map(p => `<option value="${p.id}">${escHtml(p.displayName)}</option>`).join('')}
+          ${this.players.map(p => `<option value="${escHtml(p.id)}">${escHtml(p.displayName)}</option>`).join('')}
         </select>
       </div>` : '';
 

@@ -5,6 +5,7 @@ import {
 } from '../db';
 import { importExternalGame } from '../import-game';
 import type { ExternalGameData } from '../import-game';
+import { importErrorMessage, validateAppData } from '../validate';
 import { getSyncConfig, saveSyncConfig, testConnection, syncToGitHub, syncFromGitHub, validateSyncConfig } from '../github';
 import {
   getRoomConfig, saveRoomConfig, clearRoomConfig, generateRoomId,
@@ -16,7 +17,7 @@ import { loadApiKey } from '../custom-stats';
 import { getVoices, speak, speechSupported } from '../speech';
 import { showToast } from '../toast';
 import { IS_PREVIEW, storage } from '../storage';
-import { escHtml } from '../utils';
+import { escHtml, initial, safeColor } from '../utils';
 import { PLAYER_COLORS } from '../constants';
 import type { Player, Game, SyncConfig, FirebaseRoomConfig } from '../types';
 import {
@@ -267,7 +268,7 @@ export class Settings {
     const customRows = cfg.customFields.map(cf => `
       <div class="sf-row sf-custom-row">
         <span class="sf-label">${escHtml(cf.label)}</span>
-        <span class="sf-type-pill">${cf.type}</span>
+        <span class="sf-type-pill">${escHtml(cf.type)}</span>
         <code class="sf-expr text-muted">${escHtml(cf.expression)}</code>
         <div class="sf-reorder">
           <button class="btn btn-sm btn-secondary sf-edit-custom" data-custom-id="${escHtml(cf.id)}" style="font-size:0.75rem;padding:2px 8px">Edit</button>
@@ -417,19 +418,19 @@ export class Settings {
       return `<p class="text-sm text-muted">No players yet. Add one below.</p>`;
     }
     return this.players.map(p => `
-      <div class="player-list-item" data-player-id="${p.id}">
-        <div class="player-avatar player-avatar-sm" style="background:${p.color}">
-          ${p.displayName.charAt(0).toUpperCase()}
+      <div class="player-list-item" data-player-id="${escHtml(p.id)}">
+        <div class="player-avatar player-avatar-sm" style="background:${safeColor(p.color)}">
+          ${initial(p.displayName)}
         </div>
         <div class="flex-1">
           <div class="font-semibold text-sm">${escHtml(p.displayName)}</div>
           <div class="text-xs text-muted">${p.active ? 'Active' : 'Inactive'}</div>
         </div>
         <div class="actions">
-          <button class="btn btn-icon btn-sm edit-player-btn" data-player-id="${p.id}" aria-label="Edit ${escHtml(p.displayName)}">
+          <button class="btn btn-icon btn-sm edit-player-btn" data-player-id="${escHtml(p.id)}" aria-label="Edit ${escHtml(p.displayName)}">
             ✏️
           </button>
-          <button class="btn btn-icon btn-sm delete-player-btn" data-player-id="${p.id}" aria-label="Delete ${escHtml(p.displayName)}">
+          <button class="btn btn-icon btn-sm delete-player-btn" data-player-id="${escHtml(p.id)}" aria-label="Delete ${escHtml(p.displayName)}">
             🗑️
           </button>
         </div>
@@ -450,7 +451,7 @@ export class Settings {
 
     return `
       <form id="player-form" novalidate>
-        <input type="hidden" id="player-editing-id" value="${player?.id ?? ''}" />
+        <input type="hidden" id="player-editing-id" value="${escHtml(player?.id ?? '')}" />
         <div class="form-group">
           <label class="form-label" for="player-name">Name <span aria-hidden="true">*</span></label>
           <input class="form-input" type="text" id="player-name" placeholder="e.g. Alice"
@@ -459,7 +460,7 @@ export class Settings {
         </div>
         <div class="form-group">
           <label class="form-label">Color</label>
-          <input type="hidden" id="player-color" value="${selectedColor}" />
+          <input type="hidden" id="player-color" value="${safeColor(selectedColor)}" />
           <div class="color-options" role="listbox" aria-label="Player color">
             ${colorSwatches}
           </div>
@@ -485,17 +486,17 @@ export class Settings {
       return `<p class="text-sm text-muted">No games yet. Add one below.</p>`;
     }
     return this.games.map(g => `
-      <div class="game-list-item" data-game-id="${g.id}">
+      <div class="game-list-item" data-game-id="${escHtml(g.id)}">
         <span style="font-size:1.25rem">🎯</span>
         <div class="flex-1">
           <div class="font-semibold text-sm">${escHtml(g.name)}</div>
-          <div class="text-xs text-muted">${g.scoringMode} scoring${g.roundLabels?.length ? ` · ${g.roundLabels.length} round labels` : ''}${g.rules ? ' · ' + escHtml(g.rules.substring(0, 40)) : ''}</div>
+          <div class="text-xs text-muted">${escHtml(g.scoringMode)} scoring${g.roundLabels?.length ? ` · ${g.roundLabels.length} round labels` : ''}${g.rules ? ' · ' + escHtml(g.rules.substring(0, 40)) : ''}</div>
         </div>
         <div class="actions">
-          <button class="btn btn-icon btn-sm edit-game-btn" data-game-id="${g.id}" aria-label="Edit ${escHtml(g.name)}">
+          <button class="btn btn-icon btn-sm edit-game-btn" data-game-id="${escHtml(g.id)}" aria-label="Edit ${escHtml(g.name)}">
             ✏️
           </button>
-          <button class="btn btn-icon btn-sm delete-game-btn" data-game-id="${g.id}" aria-label="Delete ${escHtml(g.name)}">
+          <button class="btn btn-icon btn-sm delete-game-btn" data-game-id="${escHtml(g.id)}" aria-label="Delete ${escHtml(g.name)}">
             🗑️
           </button>
         </div>
@@ -512,7 +513,7 @@ export class Settings {
 
     return `
       <form id="game-form" novalidate>
-        <input type="hidden" id="game-editing-id" value="${game?.id ?? ''}" />
+        <input type="hidden" id="game-editing-id" value="${escHtml(game?.id ?? '')}" />
         <div class="form-group">
           <label class="form-label" for="game-name">Game Name <span aria-hidden="true">*</span></label>
           <input class="form-input" type="text" id="game-name" placeholder="e.g. Five Crowns"
@@ -545,7 +546,7 @@ export class Settings {
         <div class="form-group">
           <label class="form-label" for="game-target">Target Score (optional)</label>
           <input class="form-input" type="number" id="game-target"
-            placeholder="e.g. 10" value="${target}" min="1" />
+            placeholder="e.g. 10" value="${escHtml(target)}" min="1" />
           <span class="form-hint">Win condition score, if applicable</span>
         </div>
         <div class="btn-group">
@@ -801,7 +802,7 @@ export class Settings {
           scoringMode: 'high', gameName: 'Catan', playerName: 'Player', nightDate: '2025-06-01',
           matchPlayerIds: [1, 2, 3, 4] };
         const result = fn(sampleRow);
-        resultEl.innerHTML = `<span style="color:var(--success)">✓ Result on sample row: <strong>${JSON.stringify(result)}</strong></span>`;
+        resultEl.innerHTML = `<span style="color:var(--success)">✓ Result on sample row: <strong>${escHtml(JSON.stringify(result))}</strong></span>`;
       } catch (e) {
         resultEl.innerHTML = `<span style="color:var(--danger)">✗ Error: ${escHtml(String(e))}</span>`;
       }
@@ -1373,11 +1374,10 @@ export class Settings {
       const file = (e.target as HTMLInputElement).files?.[0];
       if (!file) return;
 
-      if (!confirm('Import will replace ALL current data. Continue?')) return;
-
       try {
-        const text = await file.text();
-        const data = JSON.parse(text);
+        const data = JSON.parse(await file.text()) as unknown;
+        validateAppData(data); // say so before asking to replace anything
+        if (!confirm('Import will replace ALL current data. Continue?')) return;
         await importAll(data);
         showToast('Data imported successfully!', 'success');
         await this.load();
@@ -1389,7 +1389,9 @@ export class Settings {
         }
       } catch (err) {
         console.error(err);
-        showToast('Import failed — invalid JSON', 'error');
+        showToast(importErrorMessage(err), 'error');
+      } finally {
+        (e.target as HTMLInputElement).value = ''; // so the same file can be chosen again
       }
     });
 
@@ -1420,7 +1422,7 @@ export class Settings {
         this.bindGameForm();
       } catch (err) {
         console.error(err);
-        showToast('Import failed — check the file format', 'error');
+        showToast(importErrorMessage(err), 'error');
       } finally {
         (e.target as HTMLInputElement).value = '';
       }

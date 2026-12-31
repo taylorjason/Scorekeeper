@@ -4,7 +4,7 @@ import {
 } from '../db';
 import { navigate } from '../router';
 import { showToast } from '../toast';
-import { escHtml, formatDuration, computeRoundDurations } from '../utils';
+import { escHtml, initial, safeColor, formatDuration, computeRoundDurations } from '../utils';
 import {
   getTotalPhases, getPlayerCurrentPhase, applyFirstOutSelection, reorderPlayerRows, collectRoundEntries,
 } from '../round-entry';
@@ -183,9 +183,9 @@ export class ActiveMatch {
 
     const dealerId = this._currentDealerId();
     const headerCells = this.players.map(p =>
-      `<th style="background:${p.color}22; border-bottom: 2px solid ${p.color}">
+      `<th style="background:${safeColor(p.color)}22; border-bottom: 2px solid ${safeColor(p.color)}">
         <div class="flex items-center gap-1 justify-center">
-          <span class="player-dot" style="background:${p.color}; flex-shrink:0"></span>
+          <span class="player-dot" style="background:${safeColor(p.color)}; flex-shrink:0"></span>
           <span>${escHtml(p.displayName)}</span>
           ${p.id === dealerId ? '<span class="dealer-badge" title="Current dealer">🃏</span>' : ''}
         </div>
@@ -195,7 +195,7 @@ export class ActiveMatch {
     // Totals row pinned under the header
     const totalCells = this.players.map(p => {
       const ps = this.playerScores.find(s => s.player.id === p.id);
-      return `<td class="score-table-footer">${ps?.total ?? 0}</td>`;
+      return `<td class="score-table-footer">${escHtml(ps?.total ?? 0)}</td>`;
     }).join('');
 
     // Pre-compute cumulative totals per player per round (ascending) for the ∑ rows
@@ -222,23 +222,23 @@ export class ActiveMatch {
       const scoreCells = this.players.map(p => {
         const entry = roundEntries.find(e => e.playerId === p.id);
         if (!entry) return `<td class="score-table-score">–</td>`;
-        const editAttrs = `data-entry-id="${entry.id}" data-player-id="${p.id}" data-round="${rn}"`;
+        const editAttrs = `data-entry-id="${escHtml(entry.id)}" data-player-id="${escHtml(p.id)}" data-round="${escHtml(rn)}"`;
         if (isPhase10) {
           try {
             const data = JSON.parse(entry.note ?? '{}') as { phase?: number; completed?: boolean; firstOut?: boolean };
-            const phaseLabel = data.phase ? this.phaseLabel(data.phase) : '';
+            const phaseLabel = data.phase ? escHtml(this.phaseLabel(data.phase)) : '';
             const completedMark = data.completed ? ' ✓' : '';
             const foMark = data.firstOut ? ' ⚡' : '';
-            return `<td class="score-table-score score-cell-editable" ${editAttrs}>${phaseLabel}${completedMark}${foMark}<br><small>${entry.value}pts</small></td>`;
+            return `<td class="score-table-score score-cell-editable" ${editAttrs}>${phaseLabel}${completedMark}${foMark}<br><small>${escHtml(entry.value)}pts</small></td>`;
           } catch { /* fall through */ }
         }
         const firstOut = entry.note === 'first_out';
-        return `<td class="score-table-score score-cell-editable" ${editAttrs}>${firstOut ? '⚡ ' : ''}${entry.value}</td>`;
+        return `<td class="score-table-score score-cell-editable" ${editAttrs}>${firstOut ? '⚡ ' : ''}${escHtml(entry.value)}</td>`;
       }).join('');
 
       const runCells = this.players.map(p => {
         const cum = runningTotals.get(rn)?.get(p.id!) ?? 0;
-        return `<td class="score-table-total">= ${cum}</td>`;
+        return `<td class="score-table-total">= ${escHtml(cum)}</td>`;
       }).join('');
 
       rows += `<tr class="score-table-round-row">
@@ -306,27 +306,27 @@ export class ActiveMatch {
         const attempts = isDone ? 0 : this.getPhaseAttemptCount(ps.player, phase);
         const attemptBadge = attempts >= 2 ? `<span class="phase-attempt-badge">${attempts}x</span>` : '';
         return `
-          <div class="score-card ${this.rankClass(er)}" aria-label="${escHtml(ps.player.displayName)}: ${isDone ? 'done' : this.phaseLabel(phase)}, ${ps.total} pts">
+          <div class="score-card ${this.rankClass(er)}" aria-label="${escHtml(ps.player.displayName)}: ${isDone ? 'done' : escHtml(this.phaseLabel(phase))}, ${escHtml(ps.total)} pts">
             ${er < 3 ? `<span class="score-rank" aria-hidden="true">${this.rankIcon(er)}</span>` : ''}
             ${isDealer ? '<span class="dealer-badge dealer-badge--card" title="Current dealer">🃏</span>' : ''}
-            <div class="player-avatar" style="background:${ps.player.color}">
-              ${ps.player.displayName.charAt(0).toUpperCase()}
+            <div class="player-avatar" style="background:${safeColor(ps.player.color)}">
+              ${initial(ps.player.displayName)}
             </div>
             <div class="player-name">${escHtml(ps.player.displayName)}</div>
-            <div class="score-total" style="font-size:1.1rem">${isDone ? '🏆 Done' : this.phaseLabel(phase)}${attemptBadge}</div>
-            <div class="text-xs text-muted">${ps.total} penalty pts</div>
+            <div class="score-total" style="font-size:1.1rem">${isDone ? '🏆 Done' : escHtml(this.phaseLabel(phase))}${attemptBadge}</div>
+            <div class="text-xs text-muted">${escHtml(ps.total)} penalty pts</div>
           </div>
         `;
       }
       return `
-        <div class="score-card ${this.rankClass(er)}" aria-label="${escHtml(ps.player.displayName)}: ${ps.total} points">
+        <div class="score-card ${this.rankClass(er)}" aria-label="${escHtml(ps.player.displayName)}: ${escHtml(ps.total)} points">
           ${er < 3 ? `<span class="score-rank" aria-hidden="true">${this.rankIcon(er)}</span>` : ''}
           ${isDealer ? '<span class="dealer-badge dealer-badge--card" title="Current dealer">🃏</span>' : ''}
-          <div class="player-avatar" style="background:${ps.player.color}">
-            ${ps.player.displayName.charAt(0).toUpperCase()}
+          <div class="player-avatar" style="background:${safeColor(ps.player.color)}">
+            ${initial(ps.player.displayName)}
           </div>
           <div class="player-name">${escHtml(ps.player.displayName)}</div>
-          <div class="score-total" aria-label="${ps.total} points">${ps.total}</div>
+          <div class="score-total" aria-label="${escHtml(ps.total)} points">${escHtml(ps.total)}</div>
         </div>
       `;
     }).join('');
@@ -336,7 +336,7 @@ export class ActiveMatch {
         <label class="form-label" for="first-out-select" style="font-size:0.8rem">Who went out first? <span class="text-muted">(optional)</span></label>
         <select class="form-select" id="first-out-select" style="min-height:38px">
           <option value="">— none / unknown —</option>
-          ${this.players.map(p => `<option value="${p.id}">${escHtml(p.displayName)}</option>`).join('')}
+          ${this.players.map(p => `<option value="${escHtml(p.id)}">${escHtml(p.displayName)}</option>`).join('')}
         </select>
       </div>
     `;
@@ -350,9 +350,9 @@ export class ActiveMatch {
           const isDone = phase > this.totalPhases();
           if (isDone) {
             return `
-              <div class="phase10-player-row" data-player-id="${p.id}" style="opacity:0.6">
+              <div class="phase10-player-row" data-player-id="${escHtml(p.id)}" style="opacity:0.6">
                 <div class="flex items-center gap-2">
-                  <span class="player-dot" style="background:${p.color}"></span>
+                  <span class="player-dot" style="background:${safeColor(p.color)}"></span>
                   <span class="font-semibold">${escHtml(p.displayName)}</span>
                   <span class="phase10-badge phase10-done">All phases done 🏆</span>
                 </div>
@@ -360,22 +360,22 @@ export class ActiveMatch {
             `;
           }
           return `
-            <div class="phase10-player-row" data-player-id="${p.id}">
+            <div class="phase10-player-row" data-player-id="${escHtml(p.id)}">
               <div class="flex items-center gap-2 mb-1">
-                <span class="player-dot" style="background:${p.color}"></span>
+                <span class="player-dot" style="background:${safeColor(p.color)}"></span>
                 <span class="font-semibold">${escHtml(p.displayName)}</span>
-                <span class="phase10-badge">${this.phaseLabel(phase)}</span>
+                <span class="phase10-badge">${escHtml(this.phaseLabel(phase))}</span>
               </div>
               <div class="flex items-center gap-3 flex-wrap">
                 <div style="display:flex; flex-direction:column; align-items:center; gap:2px">
                   <span class="text-xs text-muted">Penalty pts</span>
-                  <input class="score-input" type="number" id="score-input-${p.id}" data-player-id="${p.id}"
+                  <input class="score-input" type="number" id="score-input-${escHtml(p.id)}" data-player-id="${escHtml(p.id)}"
                     placeholder="0" min="0" step="5" style="max-width:80px; text-align:center"
                     aria-label="${escHtml(p.displayName)} penalty points" />
                 </div>
                 <label class="flex items-center gap-2" style="cursor:pointer; padding: 4px 0">
-                  <input type="checkbox" id="completed-${p.id}" style="width:18px; height:18px">
-                  <span class="text-sm">Completed ${this.phaseLabel(phase)}</span>
+                  <input type="checkbox" id="completed-${escHtml(p.id)}" style="width:18px; height:18px">
+                  <span class="text-sm">Completed ${escHtml(this.phaseLabel(phase))}</span>
                 </label>
               </div>
             </div>
@@ -403,16 +403,16 @@ export class ActiveMatch {
       } else if (mode === 'rounds') {
         // Grid inputs - one per player
         const inputs = this.players.map(p => `
-          <div style="display:flex; flex-direction:column; align-items:center; gap:4px;" data-player-id="${p.id}">
+          <div style="display:flex; flex-direction:column; align-items:center; gap:4px;" data-player-id="${escHtml(p.id)}">
             <div class="flex items-center gap-1">
-              <span class="player-dot" style="background:${p.color}"></span>
+              <span class="player-dot" style="background:${safeColor(p.color)}"></span>
               <span class="text-xs font-semibold">${escHtml(p.displayName)}</span>
             </div>
             <input
               class="score-input"
               type="number"
-              id="score-input-${p.id}"
-              data-player-id="${p.id}"
+              id="score-input-${escHtml(p.id)}"
+              data-player-id="${escHtml(p.id)}"
               placeholder="0"
               aria-label="${escHtml(p.displayName)} score"
               step="1"
@@ -424,8 +424,8 @@ export class ActiveMatch {
         inputSectionHtml = `
           <div class="card mt-4">
             <div class="card-header">
-              <div class="card-title">${this.roundLabel(this.currentRound)}</div>
-              <span class="round-badge">🎯 ${this.roundLabel(this.currentRound)}</span>
+              <div class="card-title">${escHtml(this.roundLabel(this.currentRound))}</div>
+              <span class="round-badge">🎯 ${escHtml(this.roundLabel(this.currentRound))}</span>
             </div>
             <div id="player-rows-container" style="display:flex; flex-wrap:wrap; gap:0.75rem; justify-content:center; margin-bottom:0.5rem;">
               ${inputs}
@@ -445,10 +445,10 @@ export class ActiveMatch {
         // Drag to set finish order - simplified as rank input
         const orderInputs = this.players.map(p => `
           <div class="flex items-center gap-3 mb-2">
-            <span class="player-dot player-dot-lg" style="background:${p.color}"></span>
+            <span class="player-dot player-dot-lg" style="background:${safeColor(p.color)}"></span>
             <span class="font-semibold flex-1">${escHtml(p.displayName)}</span>
             <select class="form-select" style="max-width:120px; min-height:42px"
-              id="score-input-${p.id}" data-player-id="${p.id}" aria-label="${escHtml(p.displayName)} position">
+              id="score-input-${escHtml(p.id)}" data-player-id="${escHtml(p.id)}" aria-label="${escHtml(p.displayName)} position">
               <option value="">Place</option>
               ${this.players.map((_, i) => `<option value="${i + 1}">${i + 1}${['st','nd','rd'][i] || 'th'}</option>`).join('')}
             </select>
@@ -476,15 +476,15 @@ export class ActiveMatch {
         const runningInputs = this.players.map(p => {
           const current = this.playerScores.find(ps => ps.player.id === p.id)?.total ?? 0;
           return `
-            <div class="flex items-center gap-3 mb-2" data-player-id="${p.id}">
-              <span class="player-dot player-dot-lg" style="background:${p.color}"></span>
+            <div class="flex items-center gap-3 mb-2" data-player-id="${escHtml(p.id)}">
+              <span class="player-dot player-dot-lg" style="background:${safeColor(p.color)}"></span>
               <span class="font-semibold flex-1">${escHtml(p.displayName)}</span>
-              <span class="text-sm text-muted" style="min-width:40px; text-align:right">=${current}</span>
+              <span class="text-sm text-muted" style="min-width:40px; text-align:right">=${escHtml(current)}</span>
               <input
                 class="score-input"
                 type="number"
-                id="score-input-${p.id}"
-                data-player-id="${p.id}"
+                id="score-input-${escHtml(p.id)}"
+                data-player-id="${escHtml(p.id)}"
                 placeholder="+0"
                 step="1"
                 style="max-width: 90px; text-align:center"
@@ -499,7 +499,7 @@ export class ActiveMatch {
           <div class="card mt-4">
             <div class="card-header">
               <div class="card-title">${addLabel}</div>
-              <span class="round-badge">${this.roundLabel(this.currentRound)}</span>
+              <span class="round-badge">${escHtml(this.roundLabel(this.currentRound))}</span>
             </div>
             <div id="player-rows-container" style="margin-bottom:0.5rem">
               ${runningInputs}
@@ -539,7 +539,7 @@ export class ActiveMatch {
         <div class="card mt-4" style="text-align:center; padding:2rem 1rem;">
           <div style="font-size:3rem; margin-bottom:0.5rem">🏆</div>
           <div class="font-bold" style="font-size:1.25rem">${winner ? escHtml(winner.player.displayName) : 'Draw'} wins!</div>
-          <div class="text-muted text-sm mt-4">Final score: ${winner?.total ?? 0}</div>
+          <div class="text-muted text-sm mt-4">Final score: ${escHtml(winner?.total ?? 0)}</div>
           ${nextOrFinishBtn}
           <button class="btn btn-secondary btn-full mt-4" id="back-to-night-btn">Back to Dashboard</button>
         </div>
@@ -555,7 +555,7 @@ export class ActiveMatch {
             const gameName = this.nightMatchGames.get(m.gameId)?.name ?? `Match ${idx + 1}`;
             const stateClass = isActive ? 'match-pill--active' : isDone ? 'match-pill--done' : 'match-pill--idle';
             const label = isDone ? `✓ ${gameName}` : gameName;
-            return `<button class="match-pill ${stateClass}" data-match-id="${m.id}"
+            return `<button class="match-pill ${stateClass}" data-match-id="${escHtml(m.id)}"
               aria-label="Go to ${escHtml(gameName)}" aria-current="${isActive}"
               ${isActive ? 'disabled' : ''}>${escHtml(label)}</button>`;
           }).join('')}
@@ -845,7 +845,7 @@ export class ActiveMatch {
             ${escHtml(playerName)} — ${escHtml(roundLbl)}
           </div>
           <input class="form-input" type="number" id="edit-score-input"
-            value="${currentValue}" step="1"
+            value="${escHtml(currentValue)}" step="1"
             style="text-align:center; font-size:1.25rem; width:100%"
             aria-label="Score value" />
         </div>

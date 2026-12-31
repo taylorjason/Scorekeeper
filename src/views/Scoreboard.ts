@@ -1,7 +1,7 @@
 import { getMatch, getGameNight, getScoreEntriesForMatch, db } from '../db';
 import { navigate } from '../router';
 import { getRoomConfig, initFirebaseSync } from '../firebase-sync';
-import { escHtml, formatDuration, computeRoundDurations } from '../utils';
+import { escHtml, safeColor, formatDuration, computeRoundDurations } from '../utils';
 import {
   currentRoundComment, loadRoundCommentSettings, saveRoundCommentSettings, ScoreboardSpeaker,
 } from '../round-comment';
@@ -226,8 +226,8 @@ export class Scoreboard {
         const attempts = done ? 0 : this._getPhaseAttemptCount(ps.player, phase);
         const attemptBadge = attempts >= 2 ? `<span class="phase-attempt-badge">${attempts}x</span>` : '';
         scoreHtml = `
-          <div class="sb-phase">${done ? '🏆 Done' : this._phaseLabel(phase)}${attemptBadge}</div>
-          <div class="sb-penalty">${ps.total} pts</div>
+          <div class="sb-phase">${done ? '🏆 Done' : escHtml(this._phaseLabel(phase))}${attemptBadge}</div>
+          <div class="sb-penalty">${escHtml(ps.total)} pts</div>
           ${leaderBadge}`;
       } else {
         let gapHtml = '';
@@ -239,18 +239,18 @@ export class Scoreboard {
           const trendHtml = trend !== undefined
             ? ` <span class="sb-trend ${trend > 0 ? 'sb-trend--up' : 'sb-trend--down'}">${trend > 0 ? '▲' : '▼'} ${Math.abs(trend)}</span>`
             : '';
-          if (gap > 0) gapHtml = `<div class="sb-gap">${isLow ? '+' : '−'}${gap} behind${trendHtml}</div>`;
+          if (gap > 0) gapHtml = `<div class="sb-gap">${isLow ? '+' : '−'}${escHtml(gap)} behind${trendHtml}</div>`;
           else if (gap === 0) gapHtml = `<div class="sb-gap sb-gap--tie">TIE</div>`;
         }
         scoreHtml = `
           <div class="sb-score-area">
-            <div class="sb-score">${ps.total}</div>
+            <div class="sb-score">${escHtml(ps.total)}</div>
             ${gapHtml}${leaderBadge}
           </div>`;
       }
 
       return `
-        <div class="sb-player ${rankClass}" style="--pc:${ps.player.color}">
+        <div class="sb-player ${rankClass}" style="--pc:${safeColor(ps.player.color)}">
           <div class="sb-rank-area">${medalHtml}</div>
           <div class="sb-player-body">
             <div class="sb-name">
@@ -280,8 +280,8 @@ export class Scoreboard {
 
     const header = `<tr>
       <th class="sbt-corner"></th>
-      ${this.players.map(p => `<th class="sbt-player-head" style="--pc:${p.color}">
-        <span class="sbt-dot" style="background:${p.color}"></span>
+      ${this.players.map(p => `<th class="sbt-player-head" style="--pc:${safeColor(p.color)}">
+        <span class="sbt-dot" style="background:${safeColor(p.color)}"></span>
         ${escHtml(p.displayName)}
       </th>`).join('')}
     </tr>`;
@@ -299,14 +299,14 @@ export class Scoreboard {
         } else if (entry.note) {
           try { fo = !!(JSON.parse(entry.note) as { firstOut?: boolean }).firstOut; } catch { /* ignore */ }
         }
-        return `<td class="sbt-cell">${fo ? '⚡ ' : ''}${entry.value}</td>`;
+        return `<td class="sbt-cell">${fo ? '⚡ ' : ''}${escHtml(entry.value)}</td>`;
       }).join('');
       return `<tr><td class="sbt-label">${escHtml(this._roundLabel(r))}${durHtml}</td>${cells}</tr>`;
     }).join('');
 
     const totals = this.players.map(p => {
       const t = this.entries.filter(e => e.playerId === p.id).reduce((s, e) => s + e.value, 0);
-      return `<td class="sbt-total">${t}</td>`;
+      return `<td class="sbt-total">${escHtml(t)}</td>`;
     }).join('');
     const totalRow = `<tr class="sbt-total-row"><td class="sbt-label sbt-label--total">Total</td>${totals}</tr>`;
 

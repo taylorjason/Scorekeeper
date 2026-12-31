@@ -26,7 +26,7 @@ export function showConfirm(message: string): Promise<boolean> {
     overlay.className = 'modal-overlay';
     overlay.innerHTML = `
       <div class="modal" role="dialog" aria-modal="true">
-        <p class="modal-message">${message}</p>
+        <p class="modal-message"></p>
         <div class="modal-actions">
           <button class="btn btn-secondary" id="modal-cancel">Cancel</button>
           <button class="btn btn-danger" id="modal-confirm">Confirm</button>
@@ -34,6 +34,7 @@ export function showConfirm(message: string): Promise<boolean> {
       </div>
     `;
 
+    overlay.querySelector('.modal-message')!.textContent = message;
     document.body.appendChild(overlay);
 
     const cleanup = (result: boolean) => {

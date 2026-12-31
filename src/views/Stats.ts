@@ -1,6 +1,6 @@
 import { db } from '../db';
 import { computePlayerStats, computeLeaderboard, computeGameStats } from '../stats';
-import { escHtml, formatDuration } from '../utils';
+import { escHtml, safeColor, formatDuration } from '../utils';
 import {
   buildFactTable, runQuery, dateFromPreset, fieldLabel,
   loadFieldConfig, getActiveFields, newConditionId,
@@ -127,9 +127,9 @@ export class Stats {
   private _renderOverview(): string {
     const tabsHtml = this.players.map(p => `
       <button class="tab-btn ${this.selectedPlayerId === p.id ? 'active' : ''}"
-        data-player-id="${p.id}" aria-selected="${this.selectedPlayerId === p.id}"
+        data-player-id="${escHtml(p.id)}" aria-selected="${this.selectedPlayerId === p.id}"
         aria-label="${escHtml(p.displayName)}">
-        <span class="player-dot" style="background:${p.color}"></span>
+        <span class="player-dot" style="background:${safeColor(p.color)}"></span>
         ${escHtml(p.displayName)}
       </button>
     `).join('');
@@ -144,29 +144,29 @@ export class Stats {
         <section class="card mb-4" aria-labelledby="player-stats-heading">
           <div class="card-header">
             <h2 class="card-title" id="player-stats-heading">
-              ${selectedPlayer ? `<span class="player-dot" style="background:${selectedPlayer.color}; margin-right:6px"></span>` : ''}
+              ${selectedPlayer ? `<span class="player-dot" style="background:${safeColor(selectedPlayer.color)}; margin-right:6px"></span>` : ''}
               ${selectedPlayer ? escHtml(selectedPlayer.displayName) : 'Player'} Stats
             </h2>
           </div>
           <div class="stat-grid">
             <div class="stat-card">
-              <div class="stat-value" style="color:var(--success)">${stats.wins}</div>
+              <div class="stat-value" style="color:var(--success)">${escHtml(stats.wins)}</div>
               <div class="stat-label">Wins</div>
             </div>
             <div class="stat-card">
-              <div class="stat-value" style="color:var(--danger)">${stats.losses}</div>
+              <div class="stat-value" style="color:var(--danger)">${escHtml(stats.losses)}</div>
               <div class="stat-label">Losses</div>
             </div>
             <div class="stat-card">
-              <div class="stat-value">${stats.winRate}%</div>
+              <div class="stat-value">${escHtml(stats.winRate)}%</div>
               <div class="stat-label">Win Rate</div>
             </div>
             <div class="stat-card">
-              <div class="stat-value">${stats.avgScore}</div>
+              <div class="stat-value">${escHtml(stats.avgScore)}</div>
               <div class="stat-label">Avg Score</div>
             </div>
           </div>
-          <div class="text-sm text-muted" style="margin-top:0.25rem">${stats.gamesPlayed} matches played</div>
+          <div class="text-sm text-muted" style="margin-top:0.25rem">${escHtml(stats.gamesPlayed)} matches played</div>
         </section>
 
         ${stats.gameBreakdown.length > 0 ? `
@@ -198,9 +198,9 @@ export class Stats {
                 ${stats.gameBreakdown.map(gb => `
                   <tr>
                     <td>${escHtml(gb.gameName)}</td>
-                    <td>${gb.gamesPlayed}</td>
-                    <td>${gb.wins}</td>
-                    <td>${gb.avgScore}</td>
+                    <td>${escHtml(gb.gamesPlayed)}</td>
+                    <td>${escHtml(gb.wins)}</td>
+                    <td>${escHtml(gb.avgScore)}</td>
                   </tr>
                 `).join('')}
               </tbody>
@@ -229,14 +229,14 @@ export class Stats {
                 <td>${i === 0 ? '🥇' : i === 1 ? '🥈' : i === 2 ? '🥉' : i + 1}</td>
                 <td>
                   <div class="flex items-center gap-2">
-                    <span class="player-dot" style="background:${entry.player.color}"></span>
+                    <span class="player-dot" style="background:${safeColor(entry.player.color)}"></span>
                     <button class="btn btn-ghost btn-sm" style="padding:0; min-height:auto; font-size:0.9rem"
-                      data-player-id="${entry.player.id}">${escHtml(entry.player.displayName)}</button>
+                      data-player-id="${escHtml(entry.player.id)}">${escHtml(entry.player.displayName)}</button>
                   </div>
                 </td>
-                <td><strong>${entry.wins}</strong></td>
-                <td>${entry.gamesPlayed}</td>
-                <td>${entry.winRate}%</td>
+                <td><strong>${escHtml(entry.wins)}</strong></td>
+                <td>${escHtml(entry.gamesPlayed)}</td>
+                <td>${escHtml(entry.winRate)}%</td>
               </tr>
             `).join('')}
           </tbody>
@@ -251,9 +251,9 @@ export class Stats {
             <div class="flex items-center gap-3 mb-2" style="padding: 0.5rem 0; border-bottom: 1px solid var(--border)">
               <div class="flex-1">
                 <div class="font-semibold text-sm">${escHtml(g.name)}</div>
-                <div class="text-xs text-muted">${g.scoringMode} scoring</div>
+                <div class="text-xs text-muted">${escHtml(g.scoringMode)} scoring</div>
               </div>
-              <span id="game-match-count-${g.id}" class="badge badge-muted text-xs">Loading...</span>
+              <span id="game-match-count-${escHtml(g.id)}" class="badge badge-muted text-xs">Loading...</span>
             </div>
           `).join('')}
         </div>
@@ -283,7 +283,7 @@ export class Stats {
     const q = this.currentQuery;
 
     const insightsHtml = QUICK_INSIGHTS.map(ins =>
-      `<button class="quick-insight-btn" data-insight="${ins.id}">${ins.label}</button>`
+      `<button class="quick-insight-btn" data-insight="${escHtml(ins.id)}">${ins.label}</button>`
     ).join('');
 
     const conditionsHtml = q.conditions.map(c => this._renderConditionRow(c)).join('');
@@ -363,25 +363,25 @@ export class Stats {
     const def = fields.find(f => f.key === cond.fieldKey) ?? fields[0];
     if (!def) return '';
 
-    const fieldSel = `<select class="cond-field form-select" data-cid="${cond.id}" aria-label="Filter field">
+    const fieldSel = `<select class="cond-field form-select" data-cid="${escHtml(cond.id)}" aria-label="Filter field">
       ${fields.map(f => `<option value="${escHtml(f.key)}" ${f.key === cond.fieldKey ? 'selected' : ''}>${escHtml(f.label)}</option>`).join('')}
     </select>`;
 
-    const opSel = `<select class="cond-op form-select" data-cid="${cond.id}" aria-label="Operator">
+    const opSel = `<select class="cond-op form-select" data-cid="${escHtml(cond.id)}" aria-label="Operator">
       ${def.operators.map(op => `<option value="${op}" ${op === cond.operator ? 'selected' : ''}>${OPERATOR_LABELS[op]}</option>`).join('')}
     </select>`;
 
     const valHtml = this._renderValuePicker(cond, def);
 
-    return `<div class="condition-row" data-cid="${cond.id}">
+    return `<div class="condition-row" data-cid="${escHtml(cond.id)}">
       ${fieldSel}${opSel}${valHtml}
-      <button class="cond-remove btn btn-icon btn-sm" data-cid="${cond.id}" aria-label="Remove condition" title="Remove">×</button>
+      <button class="cond-remove btn btn-icon btn-sm" data-cid="${escHtml(cond.id)}" aria-label="Remove condition" title="Remove">×</button>
     </div>`;
   }
 
   private _renderValuePicker(cond: ActiveCondition, def: CompiledField): string {
     const val = String(cond.value ?? '');
-    const cid = `data-cid="${cond.id}"`;
+    const cid = `data-cid="${escHtml(cond.id)}"`;
 
     if (def.type === 'boolean') {
       return `<select class="cond-val form-select" ${cid} aria-label="Value">
@@ -393,7 +393,7 @@ export class Stats {
     if (def.type === 'player-set') {
       return `<select class="cond-val form-select" ${cid} aria-label="Player">
         ${this.players.map(p =>
-          `<option value="${p.id}" ${val === String(p.id) ? 'selected' : ''}>${escHtml(p.displayName)}</option>`
+          `<option value="${escHtml(p.id)}" ${val === String(p.id) ? 'selected' : ''}>${escHtml(p.displayName)}</option>`
         ).join('')}
       </select>`;
     }
@@ -401,7 +401,7 @@ export class Stats {
     if (def.key === 'gameId' || (def.type === 'enum' && !def.options)) {
       return `<select class="cond-val form-select" ${cid} aria-label="Game">
         ${this.games.map(g =>
-          `<option value="${g.id}" ${val === String(g.id) ? 'selected' : ''}>${escHtml(g.name)}</option>`
+          `<option value="${escHtml(g.id)}" ${val === String(g.id) ? 'selected' : ''}>${escHtml(g.name)}</option>`
         ).join('')}
       </select>`;
     }
@@ -409,7 +409,7 @@ export class Stats {
     if (def.key === 'playerId') {
       return `<select class="cond-val form-select" ${cid} aria-label="Player">
         ${this.players.map(p =>
-          `<option value="${p.id}" ${val === String(p.id) ? 'selected' : ''}>${escHtml(p.displayName)}</option>`
+          `<option value="${escHtml(p.id)}" ${val === String(p.id) ? 'selected' : ''}>${escHtml(p.displayName)}</option>`
         ).join('')}
       </select>`;
     }
@@ -449,7 +449,7 @@ export class Stats {
         <section class="card" aria-label="Query result">
           <div class="card-header"><h2 class="card-title">${escHtml(title)}</h2></div>
           <div class="stat-big-number">${fmt(r.value)}</div>
-          <div class="text-sm text-muted" style="text-align:center">${r.sampleSize} data point${r.sampleSize !== 1 ? 's' : ''}</div>
+          <div class="text-sm text-muted" style="text-align:center">${escHtml(r.sampleSize)} data point${r.sampleSize !== 1 ? 's' : ''}</div>
         </section>
       `;
     }
@@ -458,11 +458,11 @@ export class Stats {
       <tr>
         <td class="result-table-rank">${i + 1}</td>
         <td>
-          ${r.color ? `<span class="player-dot" style="background:${r.color}"></span> ` : ''}
+          ${r.color ? `<span class="player-dot" style="background:${safeColor(r.color)}"></span> ` : ''}
           ${escHtml(r.label)}
         </td>
         <td class="result-table-val"><strong>${fmt(r.value)}</strong></td>
-        <td class="result-table-n text-muted">${r.sampleSize}</td>
+        <td class="result-table-n text-muted">${escHtml(r.sampleSize)}</td>
       </tr>
     `).join('');
 
@@ -716,7 +716,7 @@ export class Stats {
     try {
       const stats = await computeGameStats(game.id!);
       const el = document.getElementById(`game-match-count-${game.id}`);
-      if (el) el.textContent = `${stats.totalMatches} match${stats.totalMatches !== 1 ? 'es' : ''}`;
+      if (el) el.textContent = `${escHtml(stats.totalMatches)} match${stats.totalMatches !== 1 ? 'es' : ''}`;
     } catch { /* ignore */ }
   }
 
@@ -847,7 +847,7 @@ export class Stats {
     } else if (result.type === 'error') {
       resultHtml = `<div class="custom-stat-error">⚠ ${escHtml(result.message)}</div>`;
     } else if (result.type === 'number') {
-      resultHtml = `<div class="stat-big-number">${result.value}</div>`;
+      resultHtml = `<div class="stat-big-number">${escHtml(result.value)}</div>`;
     } else if (result.type === 'text') {
       resultHtml = `<div class="custom-stat-text-result">${escHtml(result.value)}</div>`;
     } else if (result.type === 'table') {
@@ -855,10 +855,10 @@ export class Stats {
         <tr>
           <td class="result-table-rank">${i + 1}</td>
           <td>
-            ${r.color ? `<span class="player-dot" style="background:${r.color}"></span> ` : ''}
+            ${r.color ? `<span class="player-dot" style="background:${safeColor(r.color)}"></span> ` : ''}
             ${escHtml(r.label)}
           </td>
-          <td class="result-table-val"><strong>${r.value}</strong></td>
+          <td class="result-table-val"><strong>${escHtml(r.value)}</strong></td>
         </tr>
       `).join('');
       resultHtml = `

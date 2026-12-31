@@ -2,7 +2,7 @@ import { getGameNights, getActiveMatch } from '../db';
 import { computeLeaderboard } from '../stats';
 import { navigate } from '../router';
 import { tabStorage } from '../storage';
-import { escHtml } from '../utils';
+import { escHtml, safeColor } from '../utils';
 import type { GameNight, Match } from '../types';
 
 export class Dashboard {
@@ -47,7 +47,7 @@ export class Dashboard {
     if (this.activeMatch) {
       activeMatchHtml = `
         <div class="card card-clickable mb-4" id="active-match-banner" role="button"
-          aria-label="Resume active match" data-match-id="${this.activeMatch.id}">
+          aria-label="Resume active match" data-match-id="${escHtml(this.activeMatch.id)}">
           <div class="flex items-center gap-3">
             <span style="font-size:1.5rem">🎮</span>
             <div>
@@ -71,10 +71,10 @@ export class Dashboard {
       `;
     } else {
       recentNightsHtml = this.gameNights.map(night => `
-        <div class="card card-clickable mb-3 night-card" data-night-id="${night.id}" role="button" aria-label="Open ${night.title}">
+        <div class="card card-clickable mb-3 night-card" data-night-id="${escHtml(night.id)}" role="button" aria-label="Open ${escHtml(night.title)}">
           <div class="flex items-center gap-3">
             <div>
-              <div class="history-date">${this.formatDate(night.date)}</div>
+              <div class="history-date">${escHtml(this.formatDate(night.date))}</div>
               <div class="font-semibold">${escHtml(night.title)}</div>
             </div>
             <span style="margin-left:auto; color:var(--text-muted)">›</span>
@@ -103,12 +103,12 @@ export class Dashboard {
                 <td>${this.rankIcon(i + 1)}</td>
                 <td>
                   <div class="flex items-center gap-2">
-                    <span class="player-dot" style="background:${entry.player.color}"></span>
+                    <span class="player-dot" style="background:${safeColor(entry.player.color)}"></span>
                     ${escHtml(entry.player.displayName)}
                   </div>
                 </td>
-                <td><strong>${entry.wins}</strong></td>
-                <td>${entry.winRate}%</td>
+                <td><strong>${escHtml(entry.wins)}</strong></td>
+                <td>${escHtml(entry.winRate)}%</td>
               </tr>
             `).join('')}
           </tbody>

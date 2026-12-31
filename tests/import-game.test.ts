@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { appData } from './fixtures';
 import type { ExternalGameData } from '../src/import-game';
 
 export function externalGame(extra: Partial<ExternalGameData> = {}): ExternalGameData {
@@ -35,6 +36,16 @@ describe('importExternalGame', () => {
     expect(data.players).toHaveLength(2);
     expect(data.games).toHaveLength(1);
     expect(data.matches).toHaveLength(2);
+  });
+
+  it('rejects a full export and bad scores without changing anything', async () => {
+    const { importExternalGame } = await import('../src/import-game');
+    const { exportAll } = await import('../src/db');
+    await expect(importExternalGame(appData() as never)).rejects.toThrow('Import Data (JSON)');
+    const bad = externalGame();
+    bad.players[0].round_scores[0].round_score = NaN;
+    await expect(importExternalGame(bad)).rejects.toThrow('Ann');
+    expect((await exportAll()).players).toEqual([]);
   });
 
   it.fails('sees that the lowest score won', async () => {

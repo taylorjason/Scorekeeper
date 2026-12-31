@@ -1,4 +1,4 @@
-import { escHtml } from './utils';
+import { escHtml, safeColor } from './utils';
 import type { Player } from './types';
 
 /**
@@ -58,7 +58,7 @@ export class PlayerOrderPicker {
       return `
         <div class="configure-player-row">
           <div class="configure-player-info">
-            <span class="player-dot" style="background:${player.color}; flex-shrink:0"></span>
+            <span class="player-dot" style="background:${safeColor(player.color)}; flex-shrink:0"></span>
             <span class="configure-player-name">${escHtml(player.displayName)}</span>
           </div>
           <div class="configure-player-actions">

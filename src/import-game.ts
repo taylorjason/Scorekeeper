@@ -1,5 +1,6 @@
 import { db } from './db';
 import { PLAYER_COLORS } from './constants';
+import { validateExternalGame } from './validate';
 import type { Game, ScoreEntry, ScoringMode } from './types';
 
 // ─── External format ──────────────────────────────────────────────────────────
@@ -49,7 +50,7 @@ function extractRoundLabels(data: ExternalGameData): string[] | undefined {
   for (const player of data.players) {
     for (const r of player.round_scores) {
       if (!roundMap.has(r.round_number)) {
-        roundMap.set(r.round_number, r.round_name);
+        roundMap.set(r.round_number, String(r.round_name ?? r.round_number));
       }
     }
   }
@@ -80,9 +81,7 @@ function resolveWinner(
 // ─── Main import ──────────────────────────────────────────────────────────────
 
 export async function importExternalGame(data: ExternalGameData): Promise<ImportSummary> {
-  if (!data.game_name || !data.date_played || !Array.isArray(data.players) || data.players.length === 0) {
-    throw new Error('Invalid format: missing game_name, date_played, or players');
-  }
+  validateExternalGame(data);
 
   const scoringMode = detectScoringMode(data);
   const roundLabels = extractRoundLabels(data);
@@ -175,7 +174,7 @@ export async function importExternalGame(data: ExternalGameData): Promise<Import
     }
     await db.scoreEntries.bulkAdd(entries);
 
-    const maxRound = Math.max(...data.players.flatMap(p => p.round_scores.map(r => r.round_number)));
+    const maxRound = Math.max(0, ...data.players.flatMap(p => p.round_scores.map(r => r.round_number)));
     summary = {
       gameName: data.game_name.trim(),
       date: data.date_played,

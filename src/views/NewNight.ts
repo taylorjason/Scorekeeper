@@ -1,7 +1,7 @@
 import { getPlayers, getGames, createGameNight, createMatch } from '../db';
 import { navigate } from '../router';
 import { showToast } from '../toast';
-import { escHtml } from '../utils';
+import { escHtml, safeColor } from '../utils';
 import { PlayerOrderPicker } from '../player-order';
 import type { Player, Game } from '../types';
 
@@ -36,14 +36,14 @@ export class NewNight {
 
     const gameOptions = this.games.length === 0
       ? '<option value="">No games — add in Settings</option>'
-      : this.games.map(g => `<option value="${g.id}">${escHtml(g.name)}</option>`).join('');
+      : this.games.map(g => `<option value="${escHtml(g.id)}">${escHtml(g.name)}</option>`).join('');
 
     const playerCheckboxes = this.players.length === 0
       ? '<p class="text-sm text-muted">No players — add in Settings</p>'
       : this.players.map(p => `
-          <label class="checkbox-item" for="player-check-${p.id}">
-            <input type="checkbox" id="player-check-${p.id}" value="${p.id}" class="match-player-check" aria-label="${escHtml(p.displayName)}">
-            <span class="player-dot" style="background:${p.color}"></span>
+          <label class="checkbox-item" for="player-check-${escHtml(p.id)}">
+            <input type="checkbox" id="player-check-${escHtml(p.id)}" value="${escHtml(p.id)}" class="match-player-check" aria-label="${escHtml(p.displayName)}">
+            <span class="player-dot" style="background:${safeColor(p.color)}"></span>
             <span>${escHtml(p.displayName)}</span>
           </label>
         `).join('');

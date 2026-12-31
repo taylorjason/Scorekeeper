@@ -5,6 +5,7 @@ import type { ParsedRoute } from './router';
 export { showToast } from './toast';
 import { showToast } from './toast';
 import { IS_PREVIEW, storage } from './storage';
+import { escHtml } from './utils';
 import {
   getRoomConfig, saveRoomConfig, parseRoomFromHash, initFirebaseSync,
 } from './firebase-sync';
@@ -108,7 +109,7 @@ async function loadView(parsed: ParsedRoute): Promise<void> {
       <div style="padding:2rem;text-align:center;color:var(--danger)">
         <p style="font-size:1.5rem;margin-bottom:0.5rem">⚠️</p>
         <strong>Failed to load view</strong>
-        <p style="margin-top:0.5rem;color:var(--text-muted);font-size:0.875rem">${err instanceof Error ? err.message : String(err)}</p>
+        <p style="margin-top:0.5rem;color:var(--text-muted);font-size:0.875rem">${escHtml(err instanceof Error ? err.message : err)}</p>
       </div>`;
   }
 
@@ -274,7 +275,7 @@ init().catch(err => {
   const app = document.getElementById('app');
   if (app) {
     app.innerHTML = `<div style="padding:2rem;color:#ef4444;text-align:center">
-      <h2>Failed to load app</h2><p>${err instanceof Error ? err.message : String(err)}</p>
+      <h2>Failed to load app</h2><p>${escHtml(err instanceof Error ? err.message : err)}</p>
     </div>`;
   }
 });

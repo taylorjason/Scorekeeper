@@ -1,6 +1,7 @@
 import 'fake-indexeddb/auto';
 import { afterEach, beforeEach, vi } from 'vitest';
 import { IDBFactory } from 'fake-indexeddb';
+import Dexie from 'dexie';
 
 Object.assign(globalThis, {
   __PREVIEW__: false,
@@ -14,7 +15,7 @@ beforeEach(() => {
   vi.stubGlobal('fetch', vi.fn(async (input: unknown) => {
     throw new Error(`Unexpected network request in a test: ${String(input)}`);
   }));
-  globalThis.indexedDB = new IDBFactory();
+  Dexie.dependencies.indexedDB = new IDBFactory(); // used by every database opened from here on
   localStorage.clear();
   sessionStorage.clear();
   document.body.innerHTML = '<div id="view-container"></div><div id="toast-container"></div>';

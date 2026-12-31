@@ -1,5 +1,6 @@
 import Dexie, { type Table } from 'dexie';
 import { scopedName } from './storage';
+import { validateAppData } from './validate';
 import type { Player, Game, GameNight, Match, ScoreEntry, StatSnapshot, AppData, RoundComment } from './types';
 
 export class ScorekeeperDB extends Dexie {
@@ -330,7 +331,9 @@ export async function exportAll(): Promise<AppData> {
   };
 }
 
-export async function importAll(data: AppData, skipEvent = false): Promise<void> {
+/** Replace all data. Throws InvalidDataError, before anything is cleared, if `input` is not a valid export. */
+export async function importAll(input: unknown, skipEvent = false): Promise<void> {
+  const data = validateAppData(input);
   await db.transaction('rw', [
     db.players,
     db.games,
@@ -344,11 +347,11 @@ export async function importAll(data: AppData, skipEvent = false): Promise<void>
     await db.matches.clear();
     await db.scoreEntries.clear();
 
-    if (data.players?.length) await db.players.bulkAdd(data.players);
-    if (data.games?.length) await db.games.bulkAdd(data.games);
-    if (data.gameNights?.length) await db.gameNights.bulkAdd(data.gameNights);
-    if (data.matches?.length) await db.matches.bulkAdd(data.matches);
-    if (data.scoreEntries?.length) await db.scoreEntries.bulkAdd(data.scoreEntries);
+    await db.players.bulkAdd(data.players);
+    await db.games.bulkAdd(data.games);
+    await db.gameNights.bulkAdd(data.gameNights);
+    await db.matches.bulkAdd(data.matches);
+    await db.scoreEntries.bulkAdd(data.scoreEntries);
   });
   if (!skipEvent) notifyChange();
 }

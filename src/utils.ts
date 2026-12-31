@@ -1,7 +1,25 @@
 import type { ScoreEntry } from './types';
 
-export function escHtml(str: string): string {
-  return str.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+/** Escape any value for use in HTML text or a quoted attribute. */
+export function escHtml(value: unknown): string {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
+
+export const FALLBACK_COLOR = '#64748b';
+
+/** A color that is safe inside a style attribute, always as #rrggbb. */
+export function safeColor(color: unknown): string {
+  const hex = typeof color === 'string' ? color : '';
+  if (/^#[0-9a-f]{6}$/i.test(hex)) return hex;
+  if (/^#[0-9a-f]{3}$/i.test(hex)) return '#' + [...hex.slice(1)].map(c => c + c).join('');
+  return FALLBACK_COLOR;
+}
+
+/** The first letter of a name, escaped, for avatars. */
+export function initial(name: unknown): string {
+  return escHtml([...String(name ?? '').trim()][0]?.toUpperCase() ?? '?');
 }
 
 export function formatDuration(ms: number): string {

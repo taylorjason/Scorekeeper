@@ -8,7 +8,5 @@ export default defineConfig({
     include: ['tests/**/*.test.ts'],
     setupFiles: ['tests/setup.ts'],
     restoreMocks: true,
-    // Dexie looks up IndexedDB when it loads, so each simulated device needs its own copy.
-    server: { deps: { inline: ['dexie'] } },
   },
 });

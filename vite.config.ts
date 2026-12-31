@@ -19,6 +19,21 @@ const BUILD_TIME = new Date().toISOString();
 // so src/storage.ts gives everything they save a different name.
 const PREVIEW = process.env['PREVIEW_BUILD'] === 'true';
 
+// What the published app may load. Styles are inline in many places; scripts never
+// are. Any https server is allowed for connections, because people choose their
+// own Gitea server. Generated code runs under the stricter policy of sandbox.html.
+const CONTENT_SECURITY_POLICY = [
+  "default-src 'self'",
+  "script-src 'self'",
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' data: blob:",
+  "connect-src 'self' https: http://localhost:* http://127.0.0.1:*",
+  "frame-src 'self'",
+  "object-src 'none'",
+  "base-uri 'self'",
+  "form-action 'self'",
+].join('; ');
+
 export default defineConfig({
   base: './',
   define: {
@@ -38,6 +53,15 @@ export default defineConfig({
         });
         return html.replace('<!--BUILD_INFO-->', `v${APP_VERSION} · build ${BUILD_NUMBER} · ${ts}`);
       },
+    },
+    {
+      name: 'content-security-policy',
+      apply: 'build', // the dev server needs inline scripts
+      transformIndexHtml: () => [{
+        tag: 'meta',
+        attrs: { 'http-equiv': 'Content-Security-Policy', content: CONTENT_SECURITY_POLICY },
+        injectTo: 'head-prepend' as const,
+      }],
     },
     VitePWA({
       registerType: 'autoUpdate',

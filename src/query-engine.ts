@@ -1,5 +1,6 @@
 import { db, deletedGame, deletedPlayer } from './db';
 import { matchWinnerIds } from './ranking';
+import { parseExpression } from './expression';
 import { storage } from './storage';
 import { computeRoundDurations, localDate } from './utils';
 import type { Player, Game, GameNight, ScoreEntry } from './types';
@@ -73,7 +74,7 @@ export interface CustomFieldDef {
   key: string;
   label: string;
   type: 'number' | 'boolean';
-  expression: string;  // JS expression with `row` in scope
+  expression: string;  // see src/expression.ts
 }
 
 export interface CompiledField {
@@ -257,10 +258,9 @@ export function saveFieldConfig(config: FieldConfig): void {
 
 function compileExpression(expr: string): (row: StatRow) => unknown {
   try {
-    // eslint-disable-next-line no-new-func
-    return new Function('row', `"use strict"; return (${expr});`) as (row: StatRow) => unknown;
+    return parseExpression(expr);
   } catch {
-    return () => undefined;
+    return () => undefined; // Settings shows what is wrong with it
   }
 }
 

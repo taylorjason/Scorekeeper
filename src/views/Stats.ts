@@ -12,7 +12,7 @@ import type {
 } from '../query-engine';
 import {
   loadCustomStats, saveCustomStats, loadApiKey, saveApiKey,
-  generateStatCode, evalCustomStat,
+  generateStatCode, evalCustomStats,
 } from '../custom-stats';
 import type { CustomStat, CustomStatResult } from '../custom-stats';
 import { showToast } from '../toast';
@@ -80,10 +80,7 @@ export class Stats {
 
     this.customStats = loadCustomStats();
     this.customApiKey = loadApiKey();
-    this._evaluatedStats.clear();
-    for (const stat of this.customStats) {
-      this._evaluatedStats.set(stat.id, evalCustomStat(stat.code, this.factTable));
-    }
+    this._evaluatedStats.clear(); // worked out when the Custom tab is open
   }
 
   render(): string {
@@ -520,6 +517,7 @@ export class Stats {
       }
     } else if (this.activeMainTab === 'custom') {
       this._bindCustomTab();
+      await this._evaluate(this.customStats.filter(s => !this._evaluatedStats.has(s.id)));
     }
   }
 
@@ -857,12 +855,28 @@ export class Stats {
     return `${apiSection}${generateSection}${savedHtml}`;
   }
 
+  /** Work out stats and fill in their cards, without redrawing what is being typed. */
+  private async _evaluate(stats: CustomStat[]): Promise<void> {
+    if (stats.length === 0) return;
+    for (const [id, result] of await evalCustomStats(stats, this.factTable)) {
+      this._evaluatedStats.set(id, result);
+      const stat = this.customStats.find(s => s.id === id);
+      const card = document.getElementById(`custom-stat-${id}`);
+      if (stat && card) card.outerHTML = this._renderCustomStatCard(stat, result);
+    }
+    this._bindStatCards();
+  }
+
   private _renderCustomStatCard(stat: CustomStat, result?: CustomStatResult): string {
     let resultHtml = '';
     if (!result) {
-      resultHtml = `<div class="text-sm text-muted">No data yet.</div>`;
+      resultHtml = `<div class="text-sm text-muted">Working it out…</div>`;
     } else if (result.type === 'error') {
-      resultHtml = `<div class="custom-stat-error">⚠ ${escHtml(result.message)}</div>`;
+      resultHtml = `
+        <div class="custom-stat-error">⚠ ${escHtml(result.message)}</div>
+        <button class="btn btn-secondary btn-sm mt-2 custom-stat-regenerate" data-stat-id="${escHtml(stat.id)}"
+          ${this.customApiKey && !this._customGenerating ? '' : 'disabled'}>↻ Generate again</button>
+        ${this.customApiKey ? '' : '<p class="text-xs text-muted mt-2">Add your Claude API key above first.</p>'}`;
     } else if (result.type === 'number') {
       resultHtml = `<div class="stat-big-number">${escHtml(result.value)}</div>`;
     } else if (result.type === 'text') {
@@ -886,7 +900,7 @@ export class Stats {
     }
 
     return `
-      <section class="card mb-3" aria-label="${escHtml(stat.name)}">
+      <section class="card mb-3" id="custom-stat-${escHtml(stat.id)}" aria-label="${escHtml(stat.name)}">
         <div class="card-header">
           <div style="flex:1;min-width:0">
             <h3 class="card-title" style="font-size:0.95rem;margin-bottom:0.15rem">${escHtml(stat.name)}</h3>
@@ -923,9 +937,10 @@ export class Stats {
 
       this._customGenerating = true;
       this.reRender();
+      let failed = false;
 
       try {
-        const code = await generateStatCode(desc, this.customApiKey, this.factTable);
+        const code = await generateStatCode(desc, this.customApiKey);
         const stat: CustomStat = {
           id: Date.now().toString(),
           name: desc.length > 60 ? desc.slice(0, 57) + '…' : desc,
@@ -933,20 +948,45 @@ export class Stats {
           code,
           createdAt: Date.now(),
         };
-        this._evaluatedStats.set(stat.id, evalCustomStat(code, this.factTable));
         this.customStats = [stat, ...this.customStats];
         saveCustomStats(this.customStats);
         showToast('Stat added!', 'success');
       } catch (err) {
+        failed = true;
         showToast(err instanceof Error ? err.message : 'Failed to generate stat', 'error');
       } finally {
         this._customGenerating = false;
         this.reRender();
+        const input = document.getElementById('custom-stat-desc') as HTMLTextAreaElement | null;
+        if (failed && input) input.value = desc;
       }
     });
 
+    this._bindStatCards();
+  }
+
+  private _bindStatCards(): void {
+    // Assigned, not added: cards that were already on the page are bound again
+    document.querySelectorAll<HTMLButtonElement>('.custom-stat-regenerate').forEach(btn => {
+      btn.onclick = async () => {
+        const stat = this.customStats.find(s => s.id === btn.dataset['statId']);
+        if (!stat) return;
+        btn.disabled = true;
+        btn.textContent = '⏳ Generating…';
+        try {
+          stat.code = await generateStatCode(stat.description, this.customApiKey);
+          saveCustomStats(this.customStats);
+          await this._evaluate([stat]);
+        } catch (err) {
+          showToast(err instanceof Error ? err.message : 'Failed to generate stat', 'error');
+          btn.disabled = false;
+          btn.textContent = '↻ Generate again';
+        }
+      };
+    });
+
     document.querySelectorAll<HTMLButtonElement>('.custom-stat-delete').forEach(btn => {
-      btn.addEventListener('click', () => {
+      btn.onclick = () => {
         const id = btn.dataset['statId'];
         const stat = this.customStats.find(s => s.id === id);
         if (!id || !stat || !confirm(`Delete the stat "${stat.name}"?`)) return;
@@ -954,7 +994,7 @@ export class Stats {
         this._evaluatedStats.delete(id);
         saveCustomStats(this.customStats);
         this.reRender();
-      });
+      };
     });
   }
 

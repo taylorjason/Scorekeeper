@@ -144,7 +144,15 @@ export function validateSyncConfig(config: SyncConfig): string | null {
   if (!config.username) return 'Username is required';
   if (!config.repo)     return 'Repository name is required';
   if (!config.pat)      return config.provider === 'gitea' ? 'API key is required' : 'Personal Access Token is required';
-  if (config.provider === 'gitea' && !config.baseUrl) return 'Base URL is required for Gitea';
+  if (config.provider === 'gitea') {
+    if (!config.baseUrl) return 'Base URL is required for Gitea';
+    let url: URL;
+    try { url = new URL(config.baseUrl); } catch { return 'The Gitea base URL is not a web address'; }
+    const isLocal = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
+    if (url.protocol !== 'https:' && !(url.protocol === 'http:' && isLocal)) {
+      return 'The Gitea base URL must start with https://, so your API key is not sent unprotected';
+    }
+  }
   return null;
 }
 

@@ -170,7 +170,7 @@ let _client: Promise<Client> | null = null;
 
 function getClient(config: FirebaseRoomConfig): Promise<Client> {
   _client ??= (async () => {
-    const [{ initializeApp, getApps, getApp }, fs, { getAuth, signInAnonymously }] = await Promise.all([
+    const [{ initializeApp, getApps, getApp }, fs, auth] = await Promise.all([
       import('firebase/app'), import('firebase/firestore'), import('firebase/auth'),
     ]);
     const projectId = config.projectId ?? DEFAULT_FIREBASE_CONFIG.projectId;
@@ -181,8 +181,16 @@ function getClient(config: FirebaseRoomConfig): Promise<Client> {
       appId: config.appId ?? DEFAULT_FIREBASE_CONFIG.appId,
       authDomain: `${projectId}.firebaseapp.com`,
     });
+    if (import.meta.env.VITE_FIRESTORE_EMULATOR) { // only in test builds
+      const local = fs.initializeFirestore(app, {});
+      fs.connectFirestoreEmulator(local, 'localhost', Number(import.meta.env.VITE_FIRESTORE_EMULATOR), { mockUserToken: { sub: 'tester' } });
+      return { fs, db: local };
+    }
     const db = exists ? fs.getFirestore(app) : fs.initializeFirestore(app, { experimentalAutoDetectLongPolling: true });
-    await signInAnonymously(getAuth(app));
+    // Not getAuth() for a new app: it also loads sign-in pop-ups, which aren't used
+    await auth.signInAnonymously(exists ? auth.getAuth(app) : auth.initializeAuth(app, {
+      persistence: [auth.indexedDBLocalPersistence, auth.browserLocalPersistence],
+    }));
     return { fs, db };
   })();
   _client.catch(() => { _client = null; }); // so the next attempt starts over

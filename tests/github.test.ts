@@ -102,3 +102,42 @@ describe.each([['GitHub', github, 'PUT'], ['Gitea', gitea, 'POST']] as const)('%
     expect(forge.requests[0].url).toMatch(/\/repos\/ann\/my%20scores\/contents\/back%20ups\/a%23b\.json\?ref=main%2F2$/);
   });
 });
+
+describe('the token', () => {
+  it('needs a protected connection to Gitea', async () => {
+    const { validateSyncConfig } = await load();
+    const check = (baseUrl: string) => validateSyncConfig({ ...gitea, baseUrl });
+    expect(check('http://git.example.com')).toContain('https://');
+    expect(check('http://localhost.example.com')).toContain('https://');
+    expect(check('nonsense')).toContain('not a web address');
+    for (const ok of ['https://git.example.com', 'http://localhost:3000', 'http://127.0.0.1:3000']) expect(check(ok)).toBeNull();
+  });
+
+  it('is never written into the page and stays with its server', async () => {
+    vi.stubGlobal('requestAnimationFrame', () => 0);
+    const { saveSyncConfig, getSyncConfig } = await load();
+    const { Settings } = await import('../src/views/Settings');
+    saveSyncConfig({ ...gitea, baseUrl: 'https://git.example.com', pat: 'very-secret' });
+    const view = new Settings();
+    await view.load();
+    document.getElementById('view-container')!.innerHTML = view.render();
+    view.afterRender();
+    expect(document.body.innerHTML).not.toContain('very-secret');
+
+    const push = () => document.getElementById('test-connection-btn')!.click();
+    push(); // the saved token still works
+    await vi.waitFor(() => expect(forge.requests).toHaveLength(1));
+    expect((forge.requests[0].init.headers as Record<string, string>)['Authorization']).toBe('token very-secret');
+
+    await vi.waitFor(() => expect((document.getElementById('test-connection-btn') as HTMLButtonElement).disabled).toBe(false));
+
+    const url = document.getElementById('sync-baseurl') as HTMLInputElement;
+    url.value = 'https://other.example.com';
+    url.dispatchEvent(new Event('change'));
+    push();
+    expect(forge.requests).toHaveLength(1);
+    expect(document.getElementById('toast-container')!.textContent).toContain('API key is required');
+    expect(getSyncConfig()?.pat).toBe('very-secret');
+    view.teardown();
+  });
+});

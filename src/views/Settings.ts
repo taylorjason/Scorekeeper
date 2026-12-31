@@ -19,6 +19,7 @@ import { getBackup, listBackups, saveBackup } from '../sync-store';
 import { SNARK_LEVELS, loadRoundCommentSettings, saveRoundCommentSettings } from '../round-comment';
 import { loadApiKey } from '../custom-stats';
 import { getVoices, speak, speechSupported } from '../speech';
+import { parseExpression } from '../expression';
 import { showToast } from '../toast';
 import { IS_PREVIEW } from '../storage';
 import { getTheme, setTheme } from '../theme';
@@ -29,6 +30,11 @@ import {
   loadFieldConfig, saveFieldConfig, BUILTIN_FIELDS,
 } from '../query-engine';
 import type { FieldConfig } from '../query-engine';
+
+const TOKEN_HINT: Record<SyncConfig['provider'], string> = {
+  github: 'Use a fine-grained token for this one repository, with <strong>Contents: Read and write</strong> and nothing else',
+  gitea: 'Settings → Applications → Generate Token (needs repository read/write)',
+};
 
 export class Settings {
   private players: Player[] = [];
@@ -150,12 +156,10 @@ export class Settings {
                     ${this.syncConfig?.provider === 'gitea' ? 'API Key' : 'Personal Access Token'}
                   </label>
                   <input class="form-input" type="password" id="sync-pat"
-                    placeholder="${this.syncConfig?.provider === 'gitea' ? 'your-api-key' : 'ghp_xxxxxxxxxxxxxxxxxxxx'}"
-                    autocomplete="off" value="${this.syncConfig ? escHtml(this.syncConfig.pat) : ''}" />
+                    placeholder="${this.tokenPlaceholder(this.syncConfig?.provider ?? 'github', !!this.syncConfig?.pat)}"
+                    autocomplete="off" />
                   <span class="form-hint" id="sync-pat-hint">
-                    ${this.syncConfig?.provider === 'gitea'
-                      ? 'Settings → Applications → Generate Token (needs repository read/write)'
-                      : 'Needs <code>repo</code> scope'}
+                    ${TOKEN_HINT[this.syncConfig?.provider ?? 'github']}
                   </span>
                 </div>
                 <div class="form-row">
@@ -280,6 +284,7 @@ export class Settings {
         <span class="sf-label">${escHtml(cf.label)}</span>
         <span class="sf-type-pill">${escHtml(cf.type)}</span>
         <code class="sf-expr text-muted">${escHtml(cf.expression)}</code>
+        ${this.expressionProblem(cf.expression) ? `<span class="text-xs" style="color:var(--danger)">Doesn't work any more, please edit it: ${escHtml(this.expressionProblem(cf.expression))}</span>` : ''}
         <div class="sf-reorder">
           <button class="btn btn-sm btn-secondary sf-edit-custom" data-custom-id="${escHtml(cf.id)}" style="font-size:0.75rem;padding:2px 8px">Edit</button>
           <button class="btn btn-sm btn-danger sf-del-custom" data-custom-id="${escHtml(cf.id)}" style="font-size:0.75rem;padding:2px 8px">✕</button>
@@ -297,7 +302,7 @@ export class Settings {
 
       <section class="settings-section" aria-labelledby="sf-custom-heading">
         <h2 class="settings-section-title" id="sf-custom-heading"><span>✨</span> Custom Fields</h2>
-        <p class="text-sm text-muted mb-2">Write a JavaScript expression using the <code>row</code> variable to create any derived field.
+        <p class="text-sm text-muted mb-2">Write an expression using <code>row</code> to create a derived field.
           E.g. <code>row.playerCount > 3</code> (boolean) or <code>row.matchIndexInNight + 1</code> (number).</p>
         <div class="card sf-list mb-2" id="sf-custom-list">
           ${customRows || '<p class="text-sm text-muted" style="padding:0.5rem 0">No custom fields yet.</p>'}
@@ -322,7 +327,7 @@ export class Settings {
               </select>
             </div>
             <div class="form-group">
-              <label class="form-label" for="sf-cf-expr">Expression <span class="text-muted">(JS, variable: <code>row</code>)</span></label>
+              <label class="form-label" for="sf-cf-expr">Expression <span class="text-muted">(compare, calculate, <code>&amp;&amp;</code>, <code>||</code>, <code>?:</code>, <code>.includes()</code>, <code>Math.round()</code>)</span></label>
               <textarea class="form-input" id="sf-cf-expr" rows="3"
                 placeholder="row.playerCount > 3"
                 style="font-family:monospace;font-size:0.85rem;resize:vertical"></textarea>
@@ -851,8 +856,7 @@ export class Settings {
       const resultEl = document.getElementById('sf-cf-test-result');
       if (!resultEl) return;
       try {
-        // eslint-disable-next-line no-new-func
-        const fn = new Function('row', `"use strict"; return (${expr});`);
+        const fn = parseExpression(expr);
         const sampleRow = { playerCount: 4, matchIndexInNight: 0, dayOfWeek: 5, month: 6, year: 2025,
           quarter: 2, isWinner: true, isFirstOut: false, roundNumber: 3, value: 42,
           scoringMode: 'high', gameName: 'Catan', playerName: 'Player', nightDate: '2025-06-01',
@@ -860,7 +864,7 @@ export class Settings {
         const result = fn(sampleRow);
         resultEl.innerHTML = `<span style="color:var(--success)">✓ Result on sample row: <strong>${escHtml(JSON.stringify(result))}</strong></span>`;
       } catch (e) {
-        resultEl.innerHTML = `<span style="color:var(--danger)">✗ Error: ${escHtml(String(e))}</span>`;
+        resultEl.innerHTML = `<span style="color:var(--danger)">✗ ${escHtml(e instanceof Error ? e.message : e)}</span>`;
       }
     });
 
@@ -871,6 +875,8 @@ export class Settings {
       const expr  = (document.getElementById('sf-cf-expr')  as HTMLTextAreaElement)?.value.trim() ?? '';
       if (!label) { showToast('Enter a field name', 'error'); return; }
       if (!expr)  { showToast('Enter an expression', 'error'); return; }
+      const problem = this.expressionProblem(expr);
+      if (problem) { showToast(problem, 'error'); return; }
 
       const key = 'custom_' + label.toLowerCase().replace(/[^a-z0-9]+/g, '_').slice(0, 30);
 
@@ -886,6 +892,11 @@ export class Settings {
       this._editingCustomId = null;
       this._refreshStatsTab();
     });
+  }
+
+  private expressionProblem(expression: string): string | null {
+    try { parseExpression(expression); return null; }
+    catch (err) { return err instanceof Error ? err.message : String(err); }
   }
 
   private _showCustomEditor(label: string, type: string, expr: string): void {
@@ -1344,11 +1355,26 @@ export class Settings {
       const patInput = document.getElementById('sync-pat') as HTMLInputElement | null;
       const patHint  = document.getElementById('sync-pat-hint');
       if (patLabel) patLabel.textContent = p === 'gitea' ? 'API Key' : 'Personal Access Token';
-      if (patInput) patInput.placeholder = p === 'gitea' ? 'your-api-key' : 'ghp_xxxxxxxxxxxxxxxxxxxx';
-      if (patHint)  patHint.innerHTML = p === 'gitea'
-        ? 'Settings → Applications → Generate Token (needs repository read/write)'
-        : 'Needs <code>repo</code> scope';
+      if (patInput) {
+        patInput.value = '';
+        patInput.placeholder = this.tokenPlaceholder(p, !!savedToken());
+      }
+      if (patHint)  patHint.innerHTML = TOKEN_HINT[p];
     };
+
+    const baseUrl = (): string | undefined => activeProvider === 'gitea'
+      ? (document.getElementById('sync-baseurl') as HTMLInputElement).value.trim().replace(/\/+$/, '')
+      : undefined;
+    /** The saved token, only while the form still points at the server it was saved for. */
+    const savedToken = (): string => {
+      const saved = this.syncConfig;
+      return saved && saved.provider === activeProvider && (saved.baseUrl || undefined) === (baseUrl() || undefined) ? saved.pat : '';
+    };
+    document.getElementById('sync-baseurl')?.addEventListener('change', () => {
+      const patInput = document.getElementById('sync-pat') as HTMLInputElement;
+      patInput.value = '';
+      patInput.placeholder = this.tokenPlaceholder(activeProvider, !!savedToken());
+    });
 
     document.querySelectorAll<HTMLButtonElement>('.provider-btn[data-provider]').forEach(btn => {
       btn.addEventListener('click', () => {
@@ -1358,12 +1384,10 @@ export class Settings {
 
     const getFormConfig = (): SyncConfig => ({
       provider: activeProvider,
-      baseUrl: activeProvider === 'gitea'
-        ? (document.getElementById('sync-baseurl') as HTMLInputElement).value.trim().replace(/\/+$/, '')
-        : undefined,
+      baseUrl: baseUrl(),
       username: (document.getElementById('sync-username') as HTMLInputElement).value.trim(),
       repo:     (document.getElementById('sync-repo')     as HTMLInputElement).value.trim(),
-      pat:      (document.getElementById('sync-pat')      as HTMLInputElement).value.trim(),
+      pat:      (document.getElementById('sync-pat')      as HTMLInputElement).value.trim() || savedToken(),
       filePath: (document.getElementById('sync-filepath') as HTMLInputElement).value.trim() || 'scorekeeper.json',
       branch:   (document.getElementById('sync-branch')   as HTMLInputElement).value.trim() || 'main',
       lastSync: this.syncConfig?.lastSync,
@@ -1431,6 +1455,12 @@ export class Settings {
         }
       } finally { btn.disabled = false; btn.textContent = '↓ Pull'; }
     });
+  }
+
+  /** The saved token is never written into the page. */
+  private tokenPlaceholder(provider: SyncConfig['provider'], saved: boolean): string {
+    if (saved) return 'Saved. Leave empty to keep it';
+    return provider === 'gitea' ? 'your-api-key' : 'github_pat_…';
   }
 
   private async renderBackups(): Promise<void> {

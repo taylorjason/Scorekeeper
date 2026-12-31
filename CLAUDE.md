@@ -22,6 +22,7 @@ Live: https://taylorjason.github.io/Scorekeeper/
 | AI comments | @anthropic-ai/sdk, called from the browser with the user's own key |
 | PWA | vite-plugin-pwa (Service Worker + manifest) |
 | CSS | Custom hand-written CSS (~2200 lines), no framework |
+| Tests | Vitest, happy-dom, fake-indexeddb, a fake Firestore; Firestore emulator for the rules |
 | Routing | Hash-based SPA (`#/route/param`) |
 
 No React, no Vue, no Tailwind. Views are plain TypeScript classes with `render() → string` + `afterRender()`.
@@ -32,30 +33,52 @@ No React, no Vue, no Tailwind. Views are plain TypeScript classes with `render()
 
 ```
 src/
-├── main.ts           # App shell HTML, routing init, Firebase init, sidebar toggle
-├── router.ts         # parseRoute / navigate / onRouteChange (hash-based, 8 routes)
-├── types.ts          # All TypeScript interfaces
-├── db.ts             # Dexie schema + CRUD helpers (getMatch, addScoreEntry, etc.)
-├── demo.ts           # Seeds demo data on first run (skipped when Firebase active)
-├── firebase-sync.ts  # Firestore real-time sync; hardcoded Firebase config
-├── github.ts         # GitHub + Gitea REST API import/export
+├── main.ts           # App shell, view table and navigation, Firebase init, sidebar toggle
+├── router.ts         # parseRoute / navigate / onRouteChange (hash-based, 9 routes)
+├── types.ts          # Data interfaces
+├── constants.ts      # Player colours
+├── db.ts             # Dexie schema + CRUD helpers, archive-on-delete, export/import
+├── storage.ts        # localStorage / database names, kept apart in preview builds
+├── validate.ts       # Checks every import, backup and room before it is used
+├── utils.ts          # escHtml, safeColor, local dates, round durations
+├── ranking.ts        # Who is ahead and who won, in every scoring mode
+├── match-actions.ts  # Save round, finish, undo, edit score (transactions)
+├── round-entry.ts    # Reads the score inputs; Phase 10 and first-out helpers
+├── round-form.ts     # Shared save / finish / undo flow of ActiveMatch and ScoreInput
 ├── player-order.ts   # Player order + first dealer picker (NewNight, History's Add Match)
+├── stats.ts          # Win-rate, avg-score, trend calculations
+├── query-engine.ts   # Stats query builder
+├── expression.ts     # Parser for custom field formulas (no eval)
+├── custom-stats.ts   # Claude-written custom stats: prompt, sample rows, results
+├── sandbox.ts        # Runs custom stats in public/sandbox.html, in a worker
+├── firebase-sync.ts  # Firestore room sync; hardcoded Firebase config
+├── merge.ts          # Three-way merge of two devices' records
+├── sync-store.ts     # Separate database: last agreed room version, automatic backups
+├── room-join.ts      # Dialogs for joining, creating and moving rooms, and conflicts
+├── tabs.ts           # Tells the app's other tabs about changes
+├── github.ts         # GitHub + Gitea REST API backup
+├── import-game.ts    # Import of a single game from another app
 ├── round-comment.ts  # Claude-written snarky scoreboard comment after each round
 ├── speech.ts         # Reads round comments aloud with the device's own voice
-├── stats.ts          # Win-rate, avg-score, trend calculations
+├── demo.ts           # Seeds demo data once (skipped when Firebase active)
+├── theme.ts          # getTheme / setTheme
+├── dialog.ts         # showChoice (asks, returns the choice), closeOverlays
 ├── toast.ts          # showToast(message, type) utility
-├── vite-env.d.ts     # __APP_VERSION__, __BUILD_NUMBER__, __BUILD_TIME__ globals
-├── styles/
-│   └── main.css      # All styles; mobile-first with 900px desktop breakpoint
+├── vite-env.d.ts     # Build-time globals
+├── styles/main.css   # All styles; mobile-first with 900px desktop breakpoint
 └── views/
     ├── Dashboard.ts      # Recent nights, quick player stats
     ├── NewNight.ts       # Create game night + add matches
     ├── ActiveMatch.ts    # Live scoring, undo, finish match
-    ├── History.ts        # Browsable past game nights
-    ├── Stats.ts          # Charts, win rates, leaderboard
-    ├── Settings.ts       # Players, games, Firebase room, GitHub sync
+    ├── ScoreInput.ts     # Compact score entry
+    ├── History.ts        # Browsable past game nights, add match
+    ├── Stats.ts          # Charts, win rates, leaderboard, custom stats
+    ├── Settings.ts       # Players, games, sync, backups, comments
     ├── Scoreboard.ts     # Full-screen scoreboard (opens new tab)
     └── RoundDisplay.ts   # Full-screen round display for iPhone (opens new tab)
+public/sandbox.html       # Locked-down page that custom stats run in
+firestore.rules           # Room access rules. Not deployed automatically
+tests/                    # npm test; tests/rules needs npm run test:rules
 ```
 
 ---
@@ -67,6 +90,7 @@ src/
 | `#/dashboard` | Dashboard | Default route |
 | `#/new-night` | NewNight | |
 | `#/match/:id` | ActiveMatch | |
+| `#/score-input/:id` | ScoreInput | |
 | `#/history` | History | |
 | `#/stats` | Stats | |
 | `#/settings` | Settings | |
@@ -79,16 +103,14 @@ src/
 
 ## Data Model
 
-```typescript
-Player      { id, displayName, color: string /* hex */, active, createdAt }
-Game        { id, name, scoringMode, rules?, targetScore?, roundLabels?: string[], createdAt }
-GameNight   { id, title, date /* YYYY-MM-DD */, notes?, createdAt }
-Match       { id, gameNightId, gameId, playerIds: number[], status, winnerId?, roundComment?: { key, text, createdAt }, createdAt }
-ScoreEntry  { id, matchId, playerId, roundNumber, value, note?, createdAt }
-StatSnapshot { id, playerId, gameId, wins, losses, avgScore, lastPlayed }
-FirebaseRoomConfig { roomId, apiKey?, projectId?, appId?, lastSync? }
-SyncConfig  { provider, baseUrl?, username, repo, pat, filePath, branch, lastSync? }
-```
+`src/types.ts` is the reference. Worth knowing:
+
+- IDs are auto-increment numbers, so two devices can hand out the same one. The sync merge renumbers those.
+- `Player.archived` / `Game.archived`: deleted while matches still used them. Hidden from lists, still shown in history, restorable in Settings. Look names up with `getPlayersById()`.
+- `Match.winnerIds` holds every winner of a shared win; `winnerId` is the first, for old app versions. Decide winners only with `ranking.ts`.
+- `Match.startedAt` is when it was first opened for scoring; missing on older matches.
+- `Match.roundComment` is `{ key, text, createdAt }`.
+- Anything from outside (import, backup, room) goes through `validateAppData()`. Keep reading old data: new fields are optional.
 
 `ScoreEntry.note` carries structured JSON for special modes:
 - Phase 10: `{"phase": 3, "completed": true}`
@@ -106,6 +128,8 @@ SyncConfig  { provider, baseUrl?, username, repo, pat, filePath, branch, lastSyn
 | `finish-order` | Earliest finisher wins | Position-based |
 | `custom` | Same as high | Use rules/notes field |
 | `phase10` | Most phases + lowest penalty | Special sort: phase DESC, total ASC |
+
+**Ties:** a tie for first goes to the tied player with the lowest median round score in that match, in every mode. If the medians match too, they share the win.
 
 `Game.roundLabels` provides per-round names (e.g. `["Phase 1", "Phase 2", ...]`). Falls back to `Round N` when absent.
 
@@ -147,8 +171,15 @@ const DEFAULT_FIREBASE_CONFIG = {
 
 Users only enter a **Room ID** (short string). The room ID namespaces documents in Firestore. Multiple devices sharing the same Room ID stay in sync in real time.
 
+- One document per room: `rooms/{roomId}` = `{ appData, updatedAt, updatedByDevice, rev }`. Writes are transactions.
+- `exchange()` in `firebase-sync.ts` merges this device, the room and the last version both agreed on (`merge.ts`). Only real conflicts ask the user. A backup is saved before synced data replaces local data.
+- Old app versions still write the whole document without `rev`. Keep handling that.
+- `peekRoom()` / `joinRoom()`: nothing is written to a room or replaced here until the user has chosen.
+- New rooms need a long ID (`generateRoomId()`), because the ID is the only key. Short rooms keep working and can move.
+- `firestore.rules` is tested but not deployed. Deploying it is the owner's decision.
+- `VITE_FIRESTORE_EMULATOR=<port>` builds the app against a local emulator. Never test against live rooms.
 - `buildShareableUrl(config)` → `#room=<roomId>` hash link
-- `parseRoomFromHash()` auto-imports a Room ID from that hash on page load
+- `parseRoomFromHash()` reads a Room ID from that hash on page load; the user is asked before joining
 - `experimentalAutoDetectLongPolling: true` is set for better mobile/PWA compatibility
 - Demo data is skipped when a room is configured (avoids polluting shared room)
 
@@ -167,13 +198,22 @@ After a round is saved, `postRoundComment(matchId)` asks Claude for a short comm
 
 ---
 
+## Custom Stats (Claude)
+
+Claude writes a function body from a description plus invented sample rows. It never sees real names or scores. `runSandboxed()` runs it in an iframe with an opaque origin and in a worker, with no storage, no network and a time limit. Never run generated or user-written code in the page itself.
+
+Published builds carry a Content Security Policy (`vite.config.ts`): no inline scripts and no eval. The dev server doesn't, so check such changes in a build.
+
+---
+
 ## GitHub / Gitea Sync
 
 Full data export/import via REST API. Supports both GitHub and self-hosted Gitea.
 
 - Data serialized as `AppData` JSON (all players, games, nights, matches, entries)
 - User provides: username, repo, PAT, file path, branch
-- PAT stored in `localStorage` — warn users not to use on shared devices
+- PAT stored in `localStorage`, never written into the page, only sent to the server it was entered for, over https
+- A backup that is newer than the last one this device saw asks before it is overwritten
 
 ---
 
@@ -186,11 +226,22 @@ class MyView {
   async load(/* params */): Promise<void>  // fetch data from DB
   render(): string                          // return full HTML string
   afterRender(): void                       // attach event listeners
-  teardown?(): void                         // clear intervals, listeners (Scoreboard, RoundDisplay)
+  refresh?(): Promise<void>                 // other tab or room changed data: update without losing input
+  teardown?(): void                         // clear intervals, listeners
 }
 ```
 
-`main.ts` calls `_viewTeardown?.()` before loading a new view. Only views that poll or listen to events need `teardown`.
+Views are listed in the `VIEWS` table in `main.ts`, which tears down the old view, closes dialogs and drops a navigation that was overtaken by a newer one. Escape every value in HTML with `escHtml()`, and colours with `safeColor()`.
+
+Events on `window`: `scorekeeper:datachanged` (this tab wrote data), `scorekeeper:remoteupdated` (a room or another tab did), `scorekeeper:syncstatus`.
+
+---
+
+## Tests and Releases
+
+- `npm test`, `npm run typecheck`, `npm run build`, `npm run test:rules` (Java 11+). CI runs them all on pull requests and before each deployment.
+- Local builds change `build-number.json`. Use `BUILD_NUMBER=1 npm run build` to avoid that.
+- Pushing a `claude/**` branch publishes a preview at `/Scorekeeper/dev-env/`. It shares the live app's origin, so everything it saves must go through `storage.ts` / `scopedName()`.
 
 ---
 
@@ -210,5 +261,5 @@ class MyView {
 - **Phase 10 sort**: Phase DESC (higher phase = better), then total ASC (fewer penalty pts).
 - **currentRound in ActiveMatch**: `max(roundNumber) + 1` — the round *being entered*, not the last completed one.
 - **currentRound in Scoreboard/RoundDisplay**: `max(roundNumber)` — the last *completed* round.
-- **Demo seed race**: `seedDemoData()` is skipped when Firebase is active; otherwise it checks `players.count > 0` before inserting.
-- **`window.scorekeeper:datachanged`** custom event fires after any DB write; Scoreboard listens to it for instant refresh without waiting for the poll interval.
+- **Demo data**: seeded once per browser, never when Firebase is active, and never sent to a room.
+- **Main database version**: unchanged by the sync store, which has its own database, so an older app version can still open the data.

@@ -2272,7 +2272,7 @@ button, input, select, textarea {
 }
 .sb-header-left { min-width: 0; }
 .sb-header-center { display: flex; justify-content: center; }
-.sb-header-right { display: flex; align-items: center; gap: 0.75rem; justify-content: flex-end; }
+.sb-header-right { display: flex; flex-wrap: wrap; align-items: center; gap: 0.75rem; justify-content: flex-end; }
 
 .sb-round-inline {
   font-size: clamp(4rem, 12vw, 12rem);
@@ -2359,6 +2359,20 @@ button, input, select, textarea {
   overflow-wrap: anywhere;
   animation: sb-comment-in 0.4s ease-out;
 }
+/* Browsers stay silent until the page gets a click */
+.sb-sound-prompt {
+  align-self: center;
+  margin: 0.75rem 0 0;
+  padding: 0.7rem 1.4rem;
+  border: none;
+  border-radius: 999px;
+  background: #6366f1;
+  color: #fff;
+  font-size: clamp(1rem, 1.8vw, 1.4rem);
+  font-weight: 700;
+  cursor: pointer;
+}
+.sb-sound-prompt[hidden] { display: none; }
 /* Collapsed while there is no comment; un-hiding restarts the animation */
 .sb-comment:empty { display: none; }
 @keyframes sb-comment-in { from { opacity: 0; transform: translateY(-6px); } }

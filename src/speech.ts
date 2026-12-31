@@ -1,9 +1,9 @@
 // Reads text aloud with the device's built-in voice (Web Speech API).
 //
-// iPhone Safari only lets a page speak if the first speak() call runs directly
-// inside a tap. A round comment arrives seconds after the tap that saved the
-// round, so call primeSpeech() synchronously in the tap handler (before any
-// await) and speak() when the text is ready.
+// Browsers only let a page speak after the user has interacted with it, and
+// iPhone Safari also needs the first speak() call to run directly inside a tap.
+// So call primeSpeech() synchronously in a tap or key handler (before any
+// await), and speak() later when the text is ready.
 
 export function speechSupported(): boolean {
   return 'speechSynthesis' in window && 'SpeechSynthesisUtterance' in window;
@@ -17,9 +17,18 @@ export function getVoices(): SpeechSynthesisVoice[] {
     .sort((a, b) => a.name.localeCompare(b.name));
 }
 
+let primed = false;
+
+/** Whether this page has been unlocked since it was loaded. */
+export function speechPrimed(): boolean {
+  return primed;
+}
+
 /** Unlock speech for later. Must run synchronously inside a tap or key press. */
 export function primeSpeech(): void {
-  if (!speechSupported() || speechSynthesis.speaking) return;
+  if (!speechSupported()) return;
+  primed = true;
+  if (speechSynthesis.speaking) return;
   const silent = new SpeechSynthesisUtterance(' ');
   silent.volume = 0;
   speechSynthesis.speak(silent);
@@ -41,7 +50,10 @@ export function speak(text: string, voiceURI: string, onBlocked?: () => void): v
   utterance.onerror = e => {
     if (e.error === 'canceled' || e.error === 'interrupted') return;
     console.warn('[speech] Could not speak:', e.error);
-    if (e.error === 'not-allowed') onBlocked?.();
+    if (e.error === 'not-allowed') {
+      primed = false;
+      onBlocked?.();
+    }
   };
   current = utterance;
   speechSynthesis.speak(current);

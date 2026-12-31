@@ -550,7 +550,7 @@ export class Settings {
   }
 
   private renderCommentsSection(): string {
-    const { snark, adultsOnly, speak: readAloud } = loadRoundCommentSettings();
+    const { snark, adultsOnly, speakOnScoreboard, speakOnSave } = loadRoundCommentSettings();
     return `
       <section class="settings-section" aria-labelledby="comments-heading">
         <h2 class="settings-section-title" id="comments-heading">
@@ -588,15 +588,25 @@ export class Settings {
         <div class="card mt-4">
           <div class="toggle-row" style="padding-top:0">
             <div>
-              <div class="font-semibold">Read aloud</div>
-              <div class="text-sm text-muted">This device speaks each comment as soon as it posts</div>
+              <div class="font-semibold">Read aloud on the scoreboard</div>
+              <div class="text-sm text-muted">When the scoreboard is open on this device, it speaks each new comment</div>
             </div>
-            <label class="toggle" aria-label="Read comments aloud">
-              <input type="checkbox" id="speak-toggle" ${readAloud ? 'checked' : ''} role="switch" />
+            <label class="toggle" aria-label="Read aloud on the scoreboard">
+              <input type="checkbox" id="speak-scoreboard" ${speakOnScoreboard ? 'checked' : ''} role="switch" />
               <span class="toggle-slider"></span>
             </label>
           </div>
-          <div class="form-group" id="voice-group" style="margin-bottom:0" ${readAloud ? '' : 'hidden'}>
+          <div class="toggle-row">
+            <div>
+              <div class="font-semibold">Read aloud when I save a round</div>
+              <div class="text-sm text-muted">For when this device is the only one at the table</div>
+            </div>
+            <label class="toggle" aria-label="Read aloud when I save a round">
+              <input type="checkbox" id="speak-save" ${speakOnSave ? 'checked' : ''} role="switch" />
+              <span class="toggle-slider"></span>
+            </label>
+          </div>
+          <div class="form-group" style="margin-bottom:0">
             <label class="form-label" for="voice-select">Voice</label>
             <div class="flex gap-2">
               <select class="form-select flex-1" id="voice-select" style="min-width:0">${this.voiceOptions()}</select>
@@ -616,13 +626,16 @@ export class Settings {
   }
 
   private bindSpeechSettings(): void {
-    const toggle = document.getElementById('speak-toggle') as HTMLInputElement | null;
+    const onScoreboard = document.getElementById('speak-scoreboard') as HTMLInputElement | null;
+    const onSave = document.getElementById('speak-save') as HTMLInputElement | null;
     const select = document.getElementById('voice-select') as HTMLSelectElement | null;
-    if (!toggle || !select) return;
+    if (!onScoreboard || !onSave || !select) return;
 
-    toggle.addEventListener('change', () => {
-      saveRoundCommentSettings({ ...loadRoundCommentSettings(), speak: toggle.checked });
-      document.getElementById('voice-group')!.hidden = !toggle.checked;
+    onScoreboard.addEventListener('change', () => {
+      saveRoundCommentSettings({ ...loadRoundCommentSettings(), speakOnScoreboard: onScoreboard.checked });
+    });
+    onSave.addEventListener('change', () => {
+      saveRoundCommentSettings({ ...loadRoundCommentSettings(), speakOnSave: onSave.checked });
     });
     select.addEventListener('change', () => {
       saveRoundCommentSettings({ ...loadRoundCommentSettings(), voiceURI: select.value });

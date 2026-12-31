@@ -7,7 +7,7 @@
 import { db, getMatch, getScoreEntriesForMatch, setRoundComment } from './db';
 import { loadApiKey } from './custom-stats';
 import { getPlayerCurrentPhase, getTotalPhases } from './round-entry';
-import { primeSpeech, speak } from './speech';
+import { primeSpeech, speak, speechPrimed } from './speech';
 import { showToast } from './toast';
 import type { Game, Match, Player, ScoreEntry } from './types';
 
@@ -47,7 +47,8 @@ const LS_SETTINGS_KEY = 'scorekeeper_round_comment_settings';
 export interface RoundCommentSettings {
   snark: number; // index into SNARK_LEVELS
   adultsOnly: boolean;
-  speak: boolean; // read comments aloud on this device
+  speakOnScoreboard: boolean; // the scoreboard page reads new comments aloud
+  speakOnSave: boolean; // the page that saves the round reads its comment aloud
   voiceURI: string; // '' = the device's default voice
 }
 
@@ -59,7 +60,8 @@ export function loadRoundCommentSettings(): RoundCommentSettings {
   return {
     snark: saved?.snark !== undefined && SNARK_LEVELS[saved.snark] ? saved.snark : 1,
     adultsOnly: saved?.adultsOnly === true,
-    speak: saved?.speak !== false,
+    speakOnScoreboard: saved?.speakOnScoreboard !== false,
+    speakOnSave: saved?.speakOnSave === true,
     voiceURI: typeof saved?.voiceURI === 'string' ? saved.voiceURI : '',
   };
 }
@@ -172,10 +174,48 @@ function describeRound(match: Match, game: Game, players: Player[], entries: Sco
   });
 }
 
+const LS_LAST_SPOKEN_KEY = 'scorekeeper_last_spoken_comment';
+// Older comments stay silent, e.g. when a sleeping laptop catches up with the room.
+const SPEAK_WITHIN_MS = 2 * 60_000;
+
+/** Read a comment aloud unless this browser already did. The marker is shared by
+ *  all tabs, so scoring and showing the scoreboard on one computer speaks once. */
+function speakComment(key: string, text: string, onBlocked: () => void): void {
+  const id = `${key}|${text}`;
+  if (localStorage.getItem(LS_LAST_SPOKEN_KEY) === id) return;
+  localStorage.setItem(LS_LAST_SPOKEN_KEY, id);
+  speak(text, loadRoundCommentSettings().voiceURI, onBlocked);
+}
+
+/** Reads new comments aloud on the scoreboard. Whatever is already on the match
+ *  when the page opens counts as heard. */
+export class ScoreboardSpeaker {
+  private seen: string;
+
+  constructor(match: Match | null) {
+    this.seen = this.id(match);
+  }
+
+  private id(match: Match | null): string {
+    const c = match?.roundComment;
+    return c ? `${c.key}|${c.text}` : '';
+  }
+
+  /** Call after every refresh. Speaks when a fresh comment has just appeared. */
+  update(match: Match | null, entries: ScoreEntry[], onBlocked: () => void): void {
+    const comment = match?.roundComment;
+    if (!comment || !currentRoundComment(match, entries) || this.id(match) === this.seen) return;
+    this.seen = this.id(match);
+    if (!loadRoundCommentSettings().speakOnScoreboard || !speechPrimed()) return;
+    if (Date.now() - comment.createdAt > SPEAK_WITHIN_MS) return;
+    speakComment(comment.key, comment.text, onBlocked);
+  }
+}
+
 /** Call synchronously in the tap that saves a round, before any await, so the
  *  phone allows the comment to be read aloud when it arrives. */
 export function prepareRoundComment(): void {
-  if (loadApiKey() && loadRoundCommentSettings().speak) primeSpeech();
+  if (loadApiKey() && loadRoundCommentSettings().speakOnSave) primeSpeech();
 }
 
 /** Ask Claude for a comment on the latest round and store it on the match.
@@ -234,12 +274,11 @@ export async function postRoundComment(matchId: number): Promise<void> {
     // The round may have been undone, edited or followed by another one meanwhile.
     const now = await getScoreEntriesForMatch(matchId);
     if (roundKey(now, latestRound(now)) !== key) return;
-    await setRoundComment(matchId, { key, text });
+    await setRoundComment(matchId, { key, text, createdAt: Date.now() });
 
     // Read settings now, so switching the voice off while waiting is respected.
-    const settings = loadRoundCommentSettings();
-    if (settings.speak) {
-      speak(text, settings.voiceURI, () => showToast('This device blocked reading the comment aloud', 'info'));
+    if (loadRoundCommentSettings().speakOnSave) {
+      speakComment(key, text, () => showToast('This device blocked reading the comment aloud', 'info'));
     }
   } catch (err) {
     console.warn('[round-comment] Skipped:', err);

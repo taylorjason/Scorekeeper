@@ -82,7 +82,7 @@ src/
 Player      { id, displayName, color: string /* hex */, active, createdAt }
 Game        { id, name, scoringMode, rules?, targetScore?, roundLabels?: string[], createdAt }
 GameNight   { id, title, date /* YYYY-MM-DD */, notes?, createdAt }
-Match       { id, gameNightId, gameId, playerIds: number[], status, winnerId?, roundComment?: { key, text }, createdAt }
+Match       { id, gameNightId, gameId, playerIds: number[], status, winnerId?, roundComment?: { key, text, createdAt }, createdAt }
 ScoreEntry  { id, matchId, playerId, roundNumber, value, note?, createdAt }
 StatSnapshot { id, playerId, gameId, wins, losses, avgScore, lastPlayed }
 FirebaseRoomConfig { roomId, apiKey?, projectId?, appId?, lastSync? }
@@ -159,7 +159,8 @@ After a round is saved, `postRoundComment(matchId)` asks Claude for a short comm
 
 - Runs on the device that saves the round, with the key from Stats → Custom (`scorekeeper_claude_api_key` in `localStorage`). Never commit or bundle a key: the site is public.
 - Snark level (4 steps) and kid safe / adults only are set in Settings → Comments and stored per device in `localStorage`. Defaults: Snarky, kid safe.
-- The device that saves the round reads the comment aloud (on by default; voice and on/off in Settings → Comments). iPhone Safari needs `prepareRoundComment()` to run synchronously in the save tap, before any `await`.
+- The Scoreboard page reads each new comment aloud (`ScoreboardSpeaker`, on by default, muted from its header). Browsers stay silent until the page gets a click, so it shows a prompt after every load. Comments already there on load, or over 2 minutes old, are not read.
+- The page that saves the round can speak instead (Settings → Comments, off by default). iPhone Safari needs `prepareRoundComment()` to run synchronously in the save tap, before any `await`.
 - Fire and forget. Scoring must never wait for it or fail because of it.
 - `roundComment.key` fingerprints the round's scores, so an undo or edit hides the old comment.
 

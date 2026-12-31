@@ -34,6 +34,7 @@ export interface GameNight {
 export interface RoundComment {
   key: string; // fingerprint of the round's scores; hidden once they change
   text: string;
+  createdAt: number; // timestamp ms
 }
 
 // Match is one playthrough of a game within a game night

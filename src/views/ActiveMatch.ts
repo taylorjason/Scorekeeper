@@ -715,12 +715,14 @@ export class ActiveMatch {
       });
     });
 
-    // Enter key advances to next input in score grid
-    document.querySelectorAll<HTMLInputElement>('.score-input').forEach((input, idx, all) => {
+    // Enter key advances to next input in score grid. Read the order on each
+    // press, since a first-out selection moves the rows.
+    document.querySelectorAll<HTMLInputElement>('.score-input').forEach((input) => {
       input.addEventListener('keydown', (e) => {
         if (e.key === 'Enter') {
           e.preventDefault();
-          const next = all[idx + 1];
+          const all = Array.from(document.querySelectorAll<HTMLInputElement>('.score-input'));
+          const next = all[all.indexOf(input) + 1];
           if (next) next.focus();
           else document.getElementById('add-round-btn')?.click();
         }

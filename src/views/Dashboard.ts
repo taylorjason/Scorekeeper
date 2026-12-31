@@ -9,6 +9,7 @@ export class Dashboard {
   private gameNights: GameNight[] = [];
   private leaderboard: Awaited<ReturnType<typeof computeLeaderboard>> = [];
   private activeMatch: Match | undefined;
+  private active = true;
 
   async load(): Promise<void> {
     const [nights, lb, active] = await Promise.all([
@@ -180,4 +181,16 @@ export class Dashboard {
     });
   }
 
+  async refresh(): Promise<void> {
+    const before = this.render();
+    await this.load();
+    const container = document.getElementById('view-container');
+    if (!this.active || !container || this.render() === before) return;
+    container.innerHTML = this.render();
+    this.afterRender();
+  }
+
+  teardown(): void {
+    this.active = false;
+  }
 }

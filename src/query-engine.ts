@@ -1,4 +1,5 @@
 import { db } from './db';
+import { matchWinnerIds } from './ranking';
 import { storage } from './storage';
 import { computeRoundDurations } from './utils';
 import type { Player, Game, GameNight, ScoreEntry } from './types';
@@ -331,6 +332,7 @@ export async function buildFactTable(): Promise<StatRow[]> {
     if (!game || !night) continue;
 
     const entries   = entriesByMatch.get(match.id!) ?? [];
+    const winnerIds = matchWinnerIds(match, game, entries);
     const durations = computeRoundDurations(entries, match.createdAt);
 
     const nightOrder = nightMatchOrder.get(match.gameNightId) ?? [];
@@ -365,7 +367,7 @@ export async function buildFactTable(): Promise<StatRow[]> {
         playerCount: match.playerIds.length,
         matchPlayerIds: match.playerIds,
         isFirstOut,
-        isWinner: match.winnerId === entry.playerId,
+        isWinner: winnerIds.includes(entry.playerId),
         roundDuration: durations.get(entry.roundNumber),
         dayOfWeek, month, year, quarter,
       });

@@ -1,5 +1,6 @@
 // Three-way merge of the whole data set: what this device has, what the room
 // has, and the last copy both agreed on (the base). Pure functions, no storage.
+import { computeWinnerIds, DEFAULT_RULES, winnerFields } from './ranking';
 import type { AppData, Game, Match, Player, ScoreEntry } from './types';
 
 export const TABLES = ['players', 'games', 'gameNights', 'matches', 'scoreEntries'] as const;
@@ -113,6 +114,7 @@ function separateIds(base: Records, local: Records, remote: Records) {
       gameId: to('games', m.gameId),
       playerIds: m.playerIds.map(player),
       ...(m.winnerId != null ? { winnerId: player(m.winnerId) } : {}),
+      ...(m.winnerIds ? { winnerIds: m.winnerIds.map(player) } : {}),
     })),
     scoreEntries: local.scoreEntries.map(e => ({
       ...e, id: to('scoreEntries', e.id!), matchId: to('matches', e.matchId), playerId: player(e.playerId),
@@ -130,7 +132,7 @@ function separateIds(base: Records, local: Records, remote: Records) {
 
 // Fields that only make sense together, so they are taken from one side.
 const FIELD_GROUPS: Partial<Record<TableName, string[][]>> = {
-  matches: [['status', 'winnerId'], ['playerIds', 'firstDealerIndex']],
+  matches: [['status', 'winnerId', 'winnerIds'], ['playerIds', 'firstDealerIndex']],
   scoreEntries: [['value', 'note']],
 };
 
@@ -246,6 +248,17 @@ export function mergeData(base: Records | null, localIn: Records, remote: Record
       const row = find(t, id);
       if (row) rows.push(row);
     }
+  }
+
+  // Scores from one side can change a result the other side stored
+  if (!same(data.scoreEntries, local.scoreEntries) && !same(data.scoreEntries, remote.scoreEntries)) {
+    data.matches = data.matches.map(m => {
+      if (m.status !== 'completed') return m;
+      const scores = (d: Records) => d.scoreEntries.filter(e => e.matchId === m.id).sort((p, q) => p.id! - q.id!);
+      const now = scores(data);
+      if (same(now, scores(local)) || same(now, scores(remote))) return m;
+      return { ...m, ...winnerFields(computeWinnerIds(data.games.find(g => g.id === m.gameId) ?? DEFAULT_RULES, m.playerIds, now)) };
+    });
   }
 
   // One entry can report several clashing fields

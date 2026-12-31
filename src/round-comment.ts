@@ -6,7 +6,7 @@
 // waits for it and a failure only means no comment is shown.
 import { db, getMatch, getScoreEntriesForMatch, setRoundComment } from './db';
 import { loadApiKey } from './custom-stats';
-import { getPlayerCurrentPhase, getTotalPhases } from './round-entry';
+import { rankPlayers } from './ranking';
 import { primeSpeech, speak, speechPrimed } from './speech';
 import { storage } from './storage';
 import { showToast } from './toast';
@@ -119,28 +119,12 @@ export function currentRoundComment(match: Match | null, entries: ScoreEntry[]):
   return comment.text;
 }
 
-/** 1-based rank per player (ties share a rank) from the given entries. */
-function computeRanks(game: Game, players: Player[], entries: ScoreEntry[]): Map<number, number> {
-  const totalPhases = getTotalPhases(game.roundLabels);
-  const standing = players.map(p => {
-    const total = entries.filter(e => e.playerId === p.id).reduce((s, e) => s + e.value, 0);
-    const lowWins = game.scoringMode === 'low' || game.scoringMode === 'phase10';
-    return {
-      id: p.id!,
-      phase: game.scoringMode === 'phase10' ? getPlayerCurrentPhase(entries, p.id!, totalPhases) : 0,
-      points: lowWins ? -total : total,
-    };
-  });
-  return new Map(standing.map(a => [
-    a.id,
-    1 + standing.filter(b => b.phase > a.phase || (b.phase === a.phase && b.points > a.points)).length,
-  ]));
-}
-
 function describeRound(match: Match, game: Game, players: Player[], entries: ScoreEntry[], round: number): string {
   const before = entries.filter(e => e.roundNumber < round);
-  const ranks = computeRanks(game, players, entries);
-  const ranksBefore = computeRanks(game, players, before);
+  const ranksOf = (upTo: ScoreEntry[]) =>
+    new Map(rankPlayers(game, players.map(p => p.id!), upTo).map(s => [s.playerId, s.rank + 1]));
+  const ranks = ranksOf(entries);
+  const ranksBefore = ranksOf(before);
 
   return JSON.stringify({
     game: game.name,

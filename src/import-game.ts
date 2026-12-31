@@ -1,4 +1,6 @@
-import { db } from './db';
+import { db, notifyChange } from './db';
+import { updateGameWinners } from './match-actions';
+import { computeWinnerIds, lowWins, winnerFields } from './ranking';
 import { PLAYER_COLORS } from './constants';
 import { validateExternalGame } from './validate';
 import type { Game, ScoreEntry, ScoringMode } from './types';
@@ -38,11 +40,41 @@ export interface ImportSummary {
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
-function detectScoringMode(data: ExternalGameData): ScoringMode {
-  const hasPhase = data.players.some(p =>
-    p.round_scores.some(r => r.phase !== undefined)
-  );
-  return hasPhase ? 'phase10' : 'rounds';
+/** What the file says about how the game is won. `certain` is false when the
+ *  marked winner fits neither the highest nor the lowest score. */
+function detectScoringMode(data: ExternalGameData): { mode: ScoringMode; certain: boolean } {
+  if (data.players.some(p => p.round_scores.some(r => r.phase != null))) return { mode: 'phase10', certain: true };
+  const totals = data.players.map(totalOf);
+  const [high, low] = [Math.max(...totals), Math.min(...totals)];
+  const winners = data.players.filter(p => p.is_winner).map(totalOf);
+  if (winners.length === 0 || high === low) return { mode: 'rounds', certain: false };
+  if (winners.every(t => t === low)) return { mode: 'low', certain: true };
+  return { mode: 'rounds', certain: winners.every(t => t === high) };
+}
+
+const totalOf = (p: ExternalPlayer): number => p.round_scores.reduce((sum, r) => sum + r.round_score, 0);
+
+export interface ScoringQuestion {
+  gameName: string;
+  /** How the saved game with this name is set up, if there is one. */
+  savedMode?: ScoringMode;
+  /** What the file suggests. Undefined when it is unclear. */
+  fileMode?: ScoringMode;
+}
+
+/** What to ask before importing, or null when the scoring is clear. */
+export async function scoringQuestion(input: unknown): Promise<ScoringQuestion | null> {
+  validateExternalGame(input);
+  const data = input as ExternalGameData;
+  const { mode, certain } = detectScoringMode(data);
+  const saved = await findGame(data.game_name);
+  if (saved ? !certain || lowWins(saved.scoringMode) === lowWins(mode) : certain) return null; // a saved game settles an unclear file
+  return { gameName: data.game_name.trim(), savedMode: saved?.scoringMode, fileMode: certain ? mode : undefined };
+}
+
+async function findGame(name: string): Promise<Game | undefined> {
+  const key = name.trim().toLowerCase();
+  return (await db.games.toArray()).find(g => g.name.trim().toLowerCase() === key);
 }
 
 function extractRoundLabels(data: ExternalGameData): string[] | undefined {
@@ -62,28 +94,22 @@ function extractRoundLabels(data: ExternalGameData): string[] | undefined {
   return sorted.map(([, name]) => name);
 }
 
-function resolveWinner(
-  data: ExternalGameData,
-  playerIdMap: Map<string, number>,
-  mode: ScoringMode
-): number | undefined {
-  const winners = data.players.filter(p => p.is_winner);
-  if (winners.length === 0) return undefined;
-  if (winners.length === 1) return playerIdMap.get(winners[0].name.trim().toLowerCase());
-
-  // Multiple is_winner: true — break tie by score
-  const best = (mode === 'phase10' || mode === 'low')
-    ? winners.reduce((a, b) => a.final_score < b.final_score ? a : b)
-    : winners.reduce((a, b) => a.final_score > b.final_score ? a : b);
-  return playerIdMap.get(best.name.trim().toLowerCase());
+/** The winners marked in the file. If it marks several, the scores decide between them. */
+function resolveWinners(data: ExternalGameData, playerIdMap: Map<string, number>, byScore: number[]): number[] {
+  const marked = data.players.filter(p => p.is_winner).map(p => playerIdMap.get(p.name.trim().toLowerCase())!);
+  if (marked.length === 0) return byScore;
+  const both = marked.filter(id => byScore.includes(id));
+  return both.length > 0 ? both : marked;
 }
 
 // ─── Main import ──────────────────────────────────────────────────────────────
 
-export async function importExternalGame(data: ExternalGameData): Promise<ImportSummary> {
+/** `chosenMode` is the answer to scoringQuestion(). It also corrects a saved game. */
+export async function importExternalGame(data: ExternalGameData, chosenMode?: ScoringMode): Promise<ImportSummary> {
   validateExternalGame(data);
 
-  const scoringMode = detectScoringMode(data);
+  let scoringMode = chosenMode ?? detectScoringMode(data).mode;
+  let correctedGameId: number | null = null;
   const roundLabels = extractRoundLabels(data);
   const now = Date.now();
 
@@ -124,6 +150,12 @@ export async function importExternalGame(data: ExternalGameData): Promise<Import
 
     if (existingGame) {
       gameId = existingGame.id!;
+      if (chosenMode && lowWins(chosenMode) !== lowWins(existingGame.scoringMode)) {
+        await db.games.update(gameId, { scoringMode: chosenMode });
+        correctedGameId = gameId;
+      } else {
+        scoringMode = existingGame.scoringMode;
+      }
     } else {
       const gameData: Omit<Game, 'id'> = {
         name: data.game_name.trim(),
@@ -143,14 +175,12 @@ export async function importExternalGame(data: ExternalGameData): Promise<Import
 
     // ── Create Match ─────────────────────────────────────────────────────────
     const playerIds = data.players.map(p => playerIdMap.get(p.name.trim().toLowerCase())!);
-    const winnerId = resolveWinner(data, playerIdMap, scoringMode);
 
     const matchId = (await db.matches.add({
       gameNightId,
       gameId,
       playerIds,
       status: data.is_complete ? 'completed' : 'active',
-      winnerId,
       createdAt: now,
     })) as number;
 
@@ -166,13 +196,17 @@ export async function importExternalGame(data: ExternalGameData): Promise<Import
           value: r.round_score,
           createdAt: now,
         };
-        if (scoringMode === 'phase10' && r.phase !== undefined) {
+        if (r.phase != null) {
           entry.note = JSON.stringify({ phase: r.phase, completed: !!r.phase_completed });
         }
         entries.push(entry);
       }
     }
     await db.scoreEntries.bulkAdd(entries);
+    if (data.is_complete) {
+      const byScore = computeWinnerIds({ scoringMode, roundLabels: existingGame?.roundLabels ?? roundLabels }, playerIds, entries);
+      await db.matches.update(matchId, winnerFields(resolveWinners(data, playerIdMap, byScore)));
+    }
 
     const maxRound = Math.max(0, ...data.players.flatMap(p => p.round_scores.map(r => r.round_number)));
     summary = {
@@ -184,6 +218,7 @@ export async function importExternalGame(data: ExternalGameData): Promise<Import
     };
   });
 
-  window.dispatchEvent(new CustomEvent('scorekeeper:datachanged'));
+  if (correctedGameId !== null) await updateGameWinners(correctedGameId);
+  notifyChange();
   return summary;
 }

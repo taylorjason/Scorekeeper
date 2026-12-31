@@ -29,7 +29,7 @@ describe('collectRoundEntries', () => {
     expect(collectRoundEntries('finish-order', players, [], 10).entries.map(e => e.value)).toEqual([1, 2]);
   });
 
-  it.fails('rejects text that is not a number', () => {
+  it('rejects text that is not a number', () => {
     form(['12', '']);
     const input = document.getElementById('score-input-2') as HTMLInputElement;
     Object.defineProperty(input, 'validity', { value: { badInput: true } });

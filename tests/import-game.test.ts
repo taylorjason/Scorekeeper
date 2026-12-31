@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { appData } from './fixtures';
+import { appData, game, match } from './fixtures';
 import type { ExternalGameData } from '../src/import-game';
 
 export function externalGame(extra: Partial<ExternalGameData> = {}): ExternalGameData {
@@ -48,10 +48,29 @@ describe('importExternalGame', () => {
     expect((await exportAll()).players).toEqual([]);
   });
 
-  it.fails('sees that the lowest score won', async () => {
+  it('sees that the lowest score won', async () => {
     const { importExternalGame } = await import('../src/import-game');
     const { getGames } = await import('../src/db');
     await importExternalGame(externalGame());
     expect((await getGames())[0].scoringMode).toBe('low');
+  });
+
+  it('asks when the file and the saved game disagree, and corrects old winners with the answer', async () => {
+    const { importExternalGame, scoringQuestion } = await import('../src/import-game');
+    const { exportAll, importAll } = await import('../src/db');
+    await importAll(appData({ games: [game(1, 'Crowns')], matches: [match(1, { status: 'completed', winnerId: 1 })] })); // 13 to 13
+    expect(await scoringQuestion(externalGame())).toEqual({ gameName: 'Crowns', savedMode: 'high', fileMode: 'low' });
+    await importExternalGame(externalGame(), 'low');
+    const data = await exportAll();
+    expect(data.games[0].scoringMode).toBe('low');
+    expect(data.matches.map(m => m.status)).toEqual(['completed', 'completed']);
+    expect(await scoringQuestion(externalGame())).toBeNull();
+  });
+
+  it('asks when nobody is marked as the winner', async () => {
+    const { scoringQuestion } = await import('../src/import-game');
+    const file = externalGame();
+    file.players.forEach(p => { p.is_winner = false; });
+    expect(await scoringQuestion(file)).toMatchObject({ fileMode: undefined });
   });
 });

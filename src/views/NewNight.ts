@@ -24,6 +24,7 @@ export class NewNight {
   private games: Game[] = [];
   private matches: MatchConfig[] = [];
   private pending: PendingMatch | null = null;
+  private active = true;
 
   async load(): Promise<void> {
     const [players, games] = await Promise.all([getPlayers(), getGames()]);
@@ -190,6 +191,28 @@ export class NewNight {
     this.bindRemoveButtons();
   }
 
+  /** Pick up new players and games, unless something was filled in already. */
+  async refresh(): Promise<void> {
+    if (!this.isUntouched()) return;
+    const before = this.render();
+    await this.load();
+    const container = document.getElementById('view-container');
+    if (!this.active || !container || !this.isUntouched() || this.render() === before) return;
+    container.innerHTML = this.render();
+    this.afterRender();
+  }
+
+  private isUntouched(): boolean {
+    const form = document.getElementById('new-night-form');
+    return this.matches.length === 0 && !this.pending && !form?.contains(document.activeElement)
+      && [...document.querySelectorAll<HTMLInputElement>('#night-title, #night-notes, #match-game')].every(el => el.value === '')
+      && !document.querySelector('.match-player-check:checked');
+  }
+
+  teardown(): void {
+    this.active = false;
+  }
+
   private bindRemoveButtons(): void {
     document.querySelectorAll('.remove-match-btn').forEach(btn => {
       btn.addEventListener('click', (e) => {
@@ -326,7 +349,7 @@ export class NewNight {
       }
 
       showToast('Game night created!', 'success');
-      navigate('match', { id: String(matchIds[0]) });
+      if (this.active) navigate('match', { id: String(matchIds[0]) });
     } catch (err) {
       console.error('Failed to create game night:', err);
       showToast('Failed to create game night', 'error');

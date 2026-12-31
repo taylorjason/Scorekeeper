@@ -44,7 +44,8 @@ export interface Match {
   gameId: number;
   playerIds: number[]; // array of Player.id, in play order
   status: 'active' | 'completed';
-  winnerId?: number; // Player.id of winner
+  winnerId?: number; // first of winnerIds; the only one older app versions know
+  winnerIds?: number[]; // everyone who shares the win; use matchWinnerIds() to read it
   firstDealerIndex?: number; // index into playerIds for the first dealer
   roundComment?: RoundComment; // Claude's comment on the latest scored round
   createdAt: number;

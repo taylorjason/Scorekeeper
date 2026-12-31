@@ -1,11 +1,15 @@
 import {
   getGameNights, getMatchesForNight, getScoreEntriesForMatch,
-  deleteGameNight, createMatch, reopenMatch, db
+  deleteGameNight, createMatch, reopenMatch, deletedPlayer, deletedGame, db
 } from '../db';
+import { hasOverlay } from '../dialog';
+import { canonical } from '../merge';
 import { navigate } from '../router';
 import { tabStorage } from '../storage';
 import { showToast } from '../toast';
 import { escHtml, safeColor, computeRoundDurations, formatDuration } from '../utils';
+import { matchStandings, matchWinnerIds, phaseLabel, roundLabel } from '../ranking';
+import { getTotalPhases } from '../round-entry';
 import { PlayerOrderPicker } from '../player-order';
 import type { GameNight, Match, Player, Game, ScoreEntry } from '../types';
 
@@ -16,10 +20,11 @@ interface NightWithMatches {
 
 interface MatchDetails {
   match: Match;
-  game: Game | undefined;
+  game: Game;
   players: Player[];
-  winner: Player | undefined;
-  playerTotals: { player: Player; total: number }[];
+  winners: Player[];
+  /** Best first. */
+  playerTotals: { player: Player; total: number; phase?: number }[];
   entries: ScoreEntry[];
 }
 
@@ -32,6 +37,8 @@ export class History {
   private filterDateFrom: string = '';
   private filterDateTo: string = '';
   private sortOrder: 'desc' | 'asc' = 'desc';
+  private openNights = new Set<number>();
+  private active = true;
 
   async load(): Promise<void> {
     const [nights, players, games] = await Promise.all([
@@ -47,28 +54,16 @@ export class History {
         const matches = await getMatchesForNight(night.id!);
         const matchDetails = await Promise.all(
           matches.map(async (match) => {
-            const game = games.find(g => g.id === match.gameId);
-            const matchPlayers = match.playerIds
-              .map(pid => players.find(p => p.id === pid))
-              .filter((p): p is Player => p !== undefined);
-            const winner = match.winnerId !== undefined
-              ? players.find(p => p.id === match.winnerId)
-              : undefined;
-
+            const game = games.find(g => g.id === match.gameId) ?? deletedGame(match.gameId);
+            const matchPlayers = match.playerIds.map(pid => players.find(p => p.id === pid) ?? deletedPlayer(pid));
             const entries = await getScoreEntriesForMatch(match.id!);
-            const playerTotals = matchPlayers.map(p => {
-              const pEntries = entries.filter(e => e.playerId === p.id);
-              const total = pEntries.reduce((s, e) => s + e.value, 0);
-              return { player: p, total };
-            });
-
-            if (game?.scoringMode === 'low') {
-              playerTotals.sort((a, b) => a.total - b.total);
-            } else {
-              playerTotals.sort((a, b) => b.total - a.total);
-            }
-
-            return { match, game, players: matchPlayers, winner, playerTotals, entries };
+            const winnerIds = matchWinnerIds(match, game, entries);
+            return {
+              match, game, players: matchPlayers, entries,
+              winners: matchPlayers.filter(p => winnerIds.includes(p.id!)),
+              playerTotals: matchStandings(match, game, entries).map(({ playerId, total, phase }) =>
+                ({ player: matchPlayers.find(p => p.id === playerId)!, total, phase })),
+            };
           })
         );
         return { night, matches: matchDetails };
@@ -211,7 +206,11 @@ export class History {
     const { night, matches } = item;
     const highlightId = tabStorage.getItem('highlight-night');
     const isHighlighted = String(night.id) === highlightId;
-    if (isHighlighted) tabStorage.removeItem('highlight-night');
+    if (isHighlighted) {
+      tabStorage.removeItem('highlight-night');
+      this.openNights.add(night.id!);
+    }
+    const isOpen = this.openNights.has(night.id!);
 
     const completedMatches = matches.filter(m => m.match.status === 'completed');
     const activeMatches = matches.filter(m => m.match.status === 'active');
@@ -226,7 +225,7 @@ export class History {
 
     return `
       <div class="history-item ${isHighlighted ? 'highlighted' : ''}" id="night-${escHtml(night.id)}" data-night-id="${escHtml(night.id)}">
-        <div class="history-header" role="button" aria-expanded="false" aria-controls="night-body-${escHtml(night.id)}" tabindex="0" aria-label="Toggle ${escHtml(night.title)}">
+        <div class="history-header" role="button" aria-expanded="${isOpen}" aria-controls="night-body-${escHtml(night.id)}" tabindex="0" aria-label="Toggle ${escHtml(night.title)}">
           <div>
             <div class="history-date">${escHtml(this.formatDate(night.date))}</div>
             <div class="history-title">${escHtml(night.title)}</div>
@@ -234,11 +233,11 @@ export class History {
           </div>
           <svg class="expand-icon" width="20" height="20" viewBox="0 0 24 24" fill="none"
             stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"
-            style="flex-shrink:0; transition: transform 0.2s; color:var(--text-muted)">
+            style="flex-shrink:0; transition: transform 0.2s; color:var(--text-muted)${isOpen ? '; transform:rotate(180deg)' : ''}">
             <polyline points="6 9 12 15 18 9"></polyline>
           </svg>
         </div>
-        <div class="history-body ${isHighlighted ? 'open' : ''}" id="night-body-${escHtml(night.id)}">
+        <div class="history-body ${isOpen ? 'open' : ''}" id="night-body-${escHtml(night.id)}">
           ${night.notes ? `<p class="text-sm text-muted" style="padding: 0.5rem 0; font-style:italic">${escHtml(night.notes)}</p>` : ''}
           ${matchesHtml}
           <div style="padding-top:0.75rem; display:flex; justify-content:flex-end; gap:0.5rem; border-top: 1px solid var(--border); margin-top: 0.5rem">
@@ -255,17 +254,23 @@ export class History {
     `;
   }
 
+  private scoreText(game: Game, { total, phase }: MatchDetails['playerTotals'][number]): string {
+    if (phase === undefined) return escHtml(total);
+    const reached = phase > getTotalPhases(game.roundLabels) ? 'All phases' : phaseLabel(game, phase);
+    return `${escHtml(reached)} · ${escHtml(total)} pts`;
+  }
+
   private renderMatchDetail(md: MatchDetails): string {
     const statusBadge = md.match.status === 'completed'
       ? '<span class="badge badge-success" style="font-size:0.7rem">Done</span>'
       : '<span class="badge badge-primary" style="font-size:0.7rem">Active</span>';
 
-    const scoresHtml = md.playerTotals.map((pt, i) => `
+    const scoresHtml = md.playerTotals.map(pt => `
       <div class="flex items-center gap-2" style="padding: 3px 0">
-        ${i === 0 && md.match.status === 'completed' ? '🏆' : ''}
+        ${md.winners.includes(pt.player) ? '🏆' : ''}
         <span class="player-dot" style="background:${safeColor(pt.player.color)}"></span>
         <span class="text-sm">${escHtml(pt.player.displayName)}</span>
-        <span class="text-sm font-semibold" style="margin-left:auto">${escHtml(pt.total)}</span>
+        <span class="text-sm font-semibold" style="margin-left:auto">${this.scoreText(md.game, pt)}</span>
       </div>
     `).join('');
 
@@ -276,9 +281,9 @@ export class History {
     return `
       <div class="match-result">
         <div class="match-result-title">
-          ${md.game ? escHtml(md.game.name) : 'Unknown Game'}
+          ${escHtml(md.game.name)}
           ${statusBadge}
-          ${md.winner ? `<span class="winner-label">🏆 ${escHtml(md.winner.displayName)}</span>` : ''}
+          ${md.winners.length > 0 ? `<span class="winner-label">🏆 ${escHtml(md.winners.map(p => p.displayName).join(' & '))}</span>` : ''}
           <span style="margin-left:auto;display:flex;gap:0.35rem;align-items:center">
             ${hasRounds ? `<button class="btn btn-sm btn-secondary view-scores-btn" data-match-id="${escHtml(md.match.id)}" style="font-size:0.7rem;padding:2px 8px">📊 ${maxRound} round${maxRound !== 1 ? 's' : ''}</button>` : ''}
             ${isCompleted ? `<button class="btn btn-sm btn-secondary reopen-match-btn" data-match-id="${escHtml(md.match.id)}" style="font-size:0.7rem;padding:2px 8px">↩ Re-open</button>` : ''}
@@ -295,12 +300,8 @@ export class History {
     const md = this.nights.flatMap(n => n.matches).find(m => m.match.id === matchId);
     if (!md) return;
 
-    const isPhase10 = md.game?.scoringMode === 'phase10';
-    const labels = md.game?.roundLabels;
+    const isPhase10 = md.game.scoringMode === 'phase10';
     const rounds = [...new Set(md.entries.map(e => e.roundNumber))].sort((a, b) => a - b);
-
-    const roundLabel = (rn: number): string =>
-      labels && labels.length >= rn ? labels[rn - 1] : `Round ${escHtml(rn)}`;
 
     const isFirstOutFn = (note?: string): boolean => {
       if (note === 'first_out') return true;
@@ -319,7 +320,7 @@ export class History {
         <div class="flex items-center gap-1 justify-center">
           <span class="player-dot" style="background:${safeColor(p.color)}; flex-shrink:0"></span>
           <span>${escHtml(p.displayName)}</span>
-          ${md.winner?.id === p.id ? ' 🏆' : ''}
+          ${md.winners.includes(p) ? ' 🏆' : ''}
         </div>
       </th>`
     ).join('');
@@ -372,7 +373,7 @@ export class History {
 
       rowsHtml += `
         <tr class="score-table-round-row">
-          <td class="score-table-label">${escHtml(roundLabel(rn))}${durHtml}</td>
+          <td class="score-table-label">${escHtml(roundLabel(md.game, rn))}${durHtml}</td>
           ${scoreCells}
         </tr>
         <tr class="score-table-total-row">
@@ -383,6 +384,7 @@ export class History {
 
     const modal = document.createElement('div');
     modal.id = 'score-table-modal';
+    modal.className = 'modal-host';
     modal.setAttribute('role', 'dialog');
     modal.setAttribute('aria-modal', 'true');
     modal.setAttribute('aria-label', 'Score Table');
@@ -390,7 +392,7 @@ export class History {
       <div class="modal-backdrop"></div>
       <div class="modal-sheet">
         <div class="modal-header">
-          <h2 class="modal-title">${md.game ? escHtml(md.game.name) : 'Score Table'}</h2>
+          <h2 class="modal-title">${escHtml(md.game.name)}</h2>
           <button class="icon-btn modal-close-btn" aria-label="Close">✕</button>
         </div>
         <div class="score-table-wrapper" style="overflow:auto;flex:1">
@@ -435,6 +437,7 @@ export class History {
 
     const modal = document.createElement('div');
     modal.id = 'add-match-modal';
+    modal.className = 'modal-host';
     modal.setAttribute('role', 'dialog');
     modal.setAttribute('aria-modal', 'true');
     modal.setAttribute('aria-label', 'Add Match');
@@ -586,6 +589,12 @@ export class History {
       this.refreshList();
     });
 
+    this.bindList();
+    document.querySelector('.history-item.highlighted')?.scrollIntoView({ block: 'center' });
+  }
+
+  /** Listeners inside the list, which is redrawn on every filter change. */
+  private bindList(): void {
     // Toggle expand
     document.querySelectorAll('.history-header').forEach(header => {
       const toggle = () => {
@@ -595,6 +604,8 @@ export class History {
         if (!body) return;
         const isOpen = body.classList.contains('open');
         body.classList.toggle('open', !isOpen);
+        if (isOpen) this.openNights.delete(Number(nightId));
+        else this.openNights.add(Number(nightId));
         if (icon) icon.style.transform = !isOpen ? 'rotate(180deg)' : '';
         header.setAttribute('aria-expanded', String(!isOpen));
       };
@@ -674,6 +685,21 @@ export class History {
     });
   }
 
+  async refresh(): Promise<void> {
+    if (hasOverlay()) return; // a dialog is open on top of the list
+    const state = (): string => canonical([this.nights, this.allPlayers, this.allGames]);
+    const before = state();
+    await this.load();
+    const container = document.getElementById('view-container');
+    if (!this.active || !container || hasOverlay() || state() === before) return;
+    container.innerHTML = this.render();
+    this.afterRender();
+  }
+
+  teardown(): void {
+    this.active = false;
+  }
+
   private refreshList(): void {
     const list = document.getElementById('nights-list');
     if (!list) return;
@@ -688,7 +714,7 @@ export class History {
       `;
     } else {
       list.innerHTML = filtered.map(item => this.renderNightItem(item)).join('');
-      this.afterRender();
+      this.bindList();
     }
 
     // Update filter active states

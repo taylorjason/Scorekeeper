@@ -47,6 +47,7 @@ export class Stats {
   private fieldConfig: FieldConfig = loadFieldConfig();
   private activeFieldDefs: CompiledField[] = [];
 
+  private active = true;
   private _winsChart: ChartType | null = null;
   private _trendChart: ChartType | null = null;
   private _explorerChart: ChartType | null = null;
@@ -640,6 +641,7 @@ export class Stats {
     try {
       const { Chart, registerables } = await import('chart.js');
       Chart.register(...registerables);
+      if (!canvas.isConnected) return; // the page changed while loading
 
       const q = this.currentQuery;
       const isDuration = q.field === 'roundDuration';
@@ -706,7 +708,19 @@ export class Stats {
     }
   }
 
+  /** The overview shows new results. The other tabs may hold something being typed. */
+  async refresh(): Promise<void> {
+    const before = this.render();
+    await this.load();
+    if (this.active && this.activeMainTab === 'overview' && this.render() !== before) this.reRender();
+  }
+
   teardown(): void {
+    this.active = false;
+    this.destroyCharts();
+  }
+
+  private destroyCharts(): void {
     this._winsChart?.destroy();    this._winsChart = null;
     this._trendChart?.destroy();   this._trendChart = null;
     this._explorerChart?.destroy(); this._explorerChart = null;
@@ -728,6 +742,7 @@ export class Stats {
     try {
       const { Chart, registerables } = await import('chart.js');
       Chart.register(...registerables);
+      if (!canvas.isConnected) return; // the page changed while loading
 
       const isDark = document.documentElement.getAttribute('data-theme') !== 'light';
       const textColor = isDark ? '#94a3b8' : '#64748b';
@@ -764,6 +779,7 @@ export class Stats {
     try {
       const { Chart, registerables } = await import('chart.js');
       Chart.register(...registerables);
+      if (!canvas.isConnected) return; // the page changed while loading
 
       const isDark = document.documentElement.getAttribute('data-theme') !== 'light';
       const textColor = isDark ? '#94a3b8' : '#64748b';
@@ -941,7 +957,8 @@ export class Stats {
   }
 
   private reRender(): void {
-    this.teardown();
+    if (!this.active) return;
+    this.destroyCharts();
     const container = document.getElementById('view-container');
     if (!container) return;
     container.innerHTML = this.render();

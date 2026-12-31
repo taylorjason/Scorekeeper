@@ -1,13 +1,17 @@
 import { db } from './db';
-import type { Player } from './types';
+import { matchWinnerIds } from './ranking';
+import type { Match, Player, ScoreEntry } from './types';
 
-// ─── Player Win Count ─────────────────────────────────────────────────────────
-
-export async function computePlayerWins(playerId: number): Promise<number> {
-  return db.matches
-    .where('winnerId')
-    .equals(playerId)
-    .count();
+/** Winners per completed match, by match ID. */
+export async function loadWinners(completed: Match[]): Promise<Map<number, number[]>> {
+  const [games, entries] = await Promise.all([
+    db.games.toArray(),
+    db.scoreEntries.where('matchId').anyOf(completed.map(m => m.id!)).toArray(),
+  ]);
+  const gameById = new Map(games.map(g => [g.id!, g]));
+  const byMatch = new Map<number, ScoreEntry[]>();
+  for (const e of entries) byMatch.set(e.matchId, [...(byMatch.get(e.matchId) ?? []), e]);
+  return new Map(completed.map(m => [m.id!, matchWinnerIds(m, gameById.get(m.gameId), byMatch.get(m.id!) ?? [])]));
 }
 
 // ─── Player Stats ─────────────────────────────────────────────────────────────
@@ -39,6 +43,7 @@ export async function computePlayerStats(playerId: number): Promise<PlayerStats>
     return { wins: 0, losses: 0, winRate: 0, avgScore: 0, gamesPlayed: 0, gameBreakdown: [], scoreTrend: [] };
   }
 
+  const winners = await loadWinners(playerMatches);
   const games = await db.games.toArray();
   const gameNameMap = new Map(games.map(g => [g.id!, g.name]));
 
@@ -53,7 +58,7 @@ export async function computePlayerStats(playerId: number): Promise<PlayerStats>
   const sortedMatches = [...playerMatches].sort((a, b) => a.createdAt - b.createdAt);
 
   for (const match of sortedMatches) {
-    const isWin = match.winnerId === playerId;
+    const isWin = winners.get(match.id!)!.includes(playerId);
     if (isWin) wins++;
 
     const entries = await db.scoreEntries.where('matchId').equals(match.id!).toArray();
@@ -127,17 +132,17 @@ export async function computeLeaderboard(): Promise<LeaderboardEntry[]> {
   const players = allPlayers.filter(p => p.active);
   const completedMatches = await db.matches.where('status').equals('completed').toArray();
 
-  const entries: LeaderboardEntry[] = await Promise.all(
-    players.map(async (player) => {
+  const winners = await loadWinners(completedMatches);
+
+  const entries: LeaderboardEntry[] = players.map(player => {
       const pid = player.id!;
       const playerMatches = completedMatches.filter(m => m.playerIds.includes(pid));
-      const wins = playerMatches.filter(m => m.winnerId === pid).length;
+      const wins = playerMatches.filter(m => winners.get(m.id!)!.includes(pid)).length;
       const winRate = playerMatches.length > 0
         ? Math.round((wins / playerMatches.length) * 100)
         : 0;
       return { player, wins, gamesPlayed: playerMatches.length, winRate };
-    })
-  );
+  });
 
   return entries.sort((a, b) => {
     if (b.wins !== a.wins) return b.wins - a.wins;
@@ -163,13 +168,12 @@ export async function computeGameStats(gameId: number): Promise<GameStats> {
   }
 
   // Find top player by wins
+  const winners = await loadWinners(completedMatches);
   const winMap = new Map<number, number>();
   const playCountMap = new Map<number, number>();
 
   for (const match of completedMatches) {
-    if (match.winnerId !== undefined) {
-      winMap.set(match.winnerId, (winMap.get(match.winnerId) ?? 0) + 1);
-    }
+    for (const pid of winners.get(match.id!)!) winMap.set(pid, (winMap.get(pid) ?? 0) + 1);
     for (const pid of match.playerIds) {
       playCountMap.set(pid, (playCountMap.get(pid) ?? 0) + 1);
     }

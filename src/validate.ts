@@ -66,6 +66,7 @@ const TABLES: Record<string, { label: string; checks: Checks }> = {
       gameNightId: isId, gameId: isId, playerIds: listOf(isId), createdAt: isNumber,
       status: v => typeof v === 'string' && Object.hasOwn(STATUSES, v),
       winnerId: optional(isId),
+      winnerIds: optional(listOf(isId)),
       firstDealerIndex: optional(v => Number.isSafeInteger(v) && (v as number) >= 0),
       roundComment: optional(v => isRecord(v) && isText(v['key'], MAX_KEY) && text(v['text']) && isNumber(v['createdAt'])),
     },

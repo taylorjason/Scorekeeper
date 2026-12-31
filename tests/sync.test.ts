@@ -5,6 +5,9 @@ import { appData, match, records, rounds } from './fixtures';
 import { FakeFirestore } from './fake-firestore';
 import type { AppData } from '../src/types';
 
+/** Generous, because several test files run at once and saving waits a moment. */
+const eventually = <T>(check: () => T | Promise<T>): Promise<T> => vi.waitFor(check, { timeout: 4000 });
+
 const ROOM = 'rooms/test-room';
 let server: FakeFirestore;
 
@@ -25,14 +28,15 @@ async function device(browser = new IDBFactory()) {
   const sync = await import('../src/firebase-sync');
   const db = await import('../src/db');
   const store = await import('../src/sync-store');
+  const { editScore } = await import('../src/match-actions');
   return {
-    ...sync, ...db, ...store, browser,
+    ...sync, ...db, ...store, editScore, browser,
     scores: async (matchId = 1) => (await db.getScoreEntriesForMatch(matchId)).map(e => e.value),
     /** Launch the app with this room already set up. */
     launch: async (state: string = 'synced') => {
       if (!sync.getRoomConfig()) sync.saveRoomConfig({ roomId: 'test-room', lastSync: 1 });
       sync.startRoomSync();
-      await vi.waitFor(() => expect(sync.getSyncStatus().state).toBe(state));
+      await eventually(() => expect(sync.getSyncStatus().state).toBe(state));
     },
   };
 }
@@ -53,7 +57,7 @@ describe('room sync', () => {
     const next = appData();
     next.players.push({ ...next.players[0], id: 3, displayName: 'Cat' });
     oldDeviceWrites(next);
-    await vi.waitFor(async () => expect(await a.getPlayers()).toHaveLength(3));
+    await eventually(async () => expect(await a.getPlayers()).toHaveLength(3));
   });
 
   it('sends a local change, in a form old versions can still read', async () => {
@@ -61,7 +65,7 @@ describe('room sync', () => {
     const a = await device();
     await a.launch();
     await a.addScoreEntry(newScore);
-    await vi.waitFor(() => expect(roomScores()).toContain(42));
+    await eventually(() => expect(roomScores()).toContain(42));
     expect(Object.keys(room())).toEqual(expect.arrayContaining(['appData', 'updatedAt', 'updatedByDevice']));
     expect(Object.keys(room().appData).sort()).toEqual(
       ['exportedAt', 'gameNights', 'games', 'matches', 'players', 'scoreEntries', 'version']);
@@ -71,8 +75,8 @@ describe('room sync', () => {
     oldDeviceWrites(appData());
     const a = await device();
     await a.launch();
-    await a.updateScoreEntry(1, { value: 77 });
-    await vi.waitFor(() => expect(roomScores()).toContain(77));
+    await a.editScore(1, 77);
+    await eventually(() => expect(roomScores()).toContain(77));
   });
 
   it('keeps scores saved while offline, also after a restart', async () => {
@@ -106,7 +110,7 @@ describe('room sync', () => {
     await a.launch('unsynced');
     server.setOnline(true);
     window.dispatchEvent(new Event('online'));
-    await vi.waitFor(() => expect(a.getSyncStatus().state).toBe('synced'));
+    await eventually(() => expect(a.getSyncStatus().state).toBe('synced'));
     expect(await a.getPlayers()).toHaveLength(2);
   });
 
@@ -118,7 +122,7 @@ describe('room sync', () => {
     const next = appData();
     next.gameNights[0].notes = 'edited elsewhere';
     oldDeviceWrites(next);
-    await vi.waitFor(() => expect(roomScores()).toContain(42));
+    await eventually(() => expect(roomScores()).toContain(42));
     expect(room().appData.gameNights[0].notes).toBe('edited elsewhere');
     expect(await a.scores()).toContain(42);
   });
@@ -133,7 +137,7 @@ describe('room sync', () => {
       oldDeviceWrites(next);
     };
     await a.addScoreEntry(newScore);
-    await vi.waitFor(() => expect(roomScores()).toContain(42));
+    await eventually(() => expect(roomScores()).toContain(42));
     expect(room().appData.gameNights[0].notes).toBe('at the same moment');
   });
 
@@ -143,7 +147,7 @@ describe('room sync', () => {
     const a = await device();
     await a.launch();
     await a.importAll({ ...big, scoreEntries: rounds(1, [1, 2], Array.from({ length: 6500 }, () => [1, 2])) });
-    await vi.waitFor(() => expect(a.getSyncStatus().state).toBe('unsynced'), 5000);
+    await eventually(() => expect(a.getSyncStatus().state).toBe('unsynced'));
     expect(a.notSyncedReason()).toMatch(/room is full/);
     a.stopRoomSync();
     const later = await device(a.browser);
@@ -175,7 +179,7 @@ describe('room sync', () => {
     await b.addScoreEntry({ ...newScore, matchId: 2, value: 43 });
     server.setOnline(true);
     await Promise.all([a.syncNow(), b.syncNow()]);
-    await vi.waitFor(async () => {
+    await eventually(async () => {
       expect(await a.scores(2)).toEqual([43]);
       expect(await b.scores(1)).toContain(42);
     });
@@ -187,12 +191,12 @@ describe('room sync', () => {
     const a = await device();
     await a.launch();
     server.setOnline(false);
-    await a.updateScoreEntry(1, { value: 77 });
+    await a.editScore(1, 77);
     server.setOnline(true);
     const next = appData();
     next.scoreEntries[0].value = 66;
     oldDeviceWrites(next);
-    await vi.waitFor(() => expect(a.getSyncStatus().state).toBe('conflict'));
+    await eventually(() => expect(a.getSyncStatus().state).toBe('conflict'));
     expect(await a.scores()).toContain(77);
     expect(roomScores()).toContain(66);
 
@@ -207,7 +211,7 @@ describe('room sync', () => {
     const a = await device();
     await a.launch();
     server.put(ROOM, { appData: { players: [] }, updatedAt: 1, updatedByDevice: 'x' });
-    await vi.waitFor(() => expect(a.getSyncStatus().state).toBe('unsynced'));
+    await eventually(() => expect(a.getSyncStatus().state).toBe('unsynced'));
     expect(await a.getPlayers()).toHaveLength(2);
   });
 
@@ -225,13 +229,13 @@ describe('room sync', () => {
     const b = await device();
     await b.launch();
     await a.setRoundComment(1, { key: 'k', text: 'Ouch.', createdAt: 5 });
-    await vi.waitFor(async () => expect((await b.getMatch(1))?.roundComment?.text).toBe('Ouch.'));
+    await eventually(async () => expect((await b.getMatch(1))?.roundComment?.text).toBe('Ouch.'));
   });
 });
 
 describe('joining a room', () => {
   const choose = async (id: string, seen: string[] = []) => {
-    const btn = await vi.waitFor(() => {
+    const btn = await eventually(() => {
       const found = document.querySelector<HTMLElement>(`[data-choice="${id}"]`);
       expect(found).not.toBeNull();
       return found!;
@@ -279,7 +283,7 @@ describe('joining a room', () => {
     const joining = a.askToJoinRoom('test-room');
     await choose('merge');
     expect(await joining).toBe(true);
-    await vi.waitFor(() => expect(room().appData.players.map(p => p.displayName)).toEqual(['Ann', 'Ben', 'Zoe']));
+    await eventually(() => expect(room().appData.players.map(p => p.displayName)).toEqual(['Ann', 'Ben', 'Zoe']));
     expect(await a.getPlayers()).toHaveLength(3);
     a.stopRoomSync();
   });

@@ -3,7 +3,10 @@ import {
   getGames, createGame, updateGame, deleteGame,
   exportAll, importAll, db
 } from '../db';
-import { importExternalGame } from '../import-game';
+import { importExternalGame, scoringQuestion } from '../import-game';
+import { updateGameWinners } from '../match-actions';
+import { lowWins } from '../ranking';
+import { showChoice } from '../dialog';
 import type { ExternalGameData } from '../import-game';
 import { importErrorMessage, validateAppData } from '../validate';
 import { getSyncConfig, saveSyncConfig, testConnection, syncToGitHub, syncFromGitHub, validateSyncConfig } from '../github';
@@ -20,7 +23,7 @@ import { showToast } from '../toast';
 import { IS_PREVIEW, storage } from '../storage';
 import { escHtml, initial, safeColor } from '../utils';
 import { PLAYER_COLORS } from '../constants';
-import type { Player, Game, SyncConfig, FirebaseRoomConfig } from '../types';
+import type { Player, Game, ScoringMode, SyncConfig, FirebaseRoomConfig } from '../types';
 import {
   loadFieldConfig, saveFieldConfig, BUILTIN_FIELDS,
 } from '../query-engine';
@@ -35,6 +38,7 @@ export class Settings {
   private editingGameId: number | null = null;
   private activeTab: 'players' | 'games' | 'comments' | 'sync' | 'data' | 'stats' = 'players';
   private fieldConfig: FieldConfig = loadFieldConfig();
+  private active = true;
 
   async load(): Promise<void> {
     const [players, games] = await Promise.all([getPlayers(), getGames()]);
@@ -990,6 +994,7 @@ export class Settings {
   }
 
   private reRender(): void {
+    if (!this.active) return;
     const container = document.getElementById('view-container');
     if (!container) return;
     container.innerHTML = this.render();
@@ -1005,7 +1010,26 @@ export class Settings {
     this.bindFirebaseSection();
   };
 
+  /** Redraw the player and game lists. The forms keep what was typed. */
+  private redrawLists(): void {
+    const playersEl = document.getElementById('players-list');
+    if (playersEl) playersEl.innerHTML = this.renderPlayersList();
+    const gamesEl = document.getElementById('games-list');
+    if (gamesEl) gamesEl.innerHTML = this.renderGamesList();
+    this.bindPlayerList();
+    this.bindGameList();
+  }
+
+  async refresh(): Promise<void> {
+    const [players, games] = await Promise.all([getPlayers(), getGames()]);
+    if (!this.active) return;
+    this.players = players;
+    this.games = games;
+    this.redrawLists();
+  }
+
   teardown(): void {
+    this.active = false;
     window.removeEventListener(SYNC_STATUS, this.onSyncStatus);
   }
 
@@ -1038,6 +1062,11 @@ export class Settings {
   }
 
   private bindPlayerForm(): void {
+    this.bindPlayerList();
+    this.bindPlayerFormSubmit();
+  }
+
+  private bindPlayerList(): void {
     // Edit buttons
     document.querySelectorAll('.edit-player-btn').forEach(btn => {
       btn.addEventListener('click', (e) => {
@@ -1074,17 +1103,13 @@ export class Settings {
         try {
           await deletePlayer(pid);
           this.players = this.players.filter(p => p.id !== pid);
-          const listEl = document.getElementById('players-list');
-          if (listEl) listEl.innerHTML = this.renderPlayersList();
-          this.bindPlayerForm();
+          this.redrawLists();
           showToast('Player deleted', 'info');
         } catch {
           showToast('Failed to delete player', 'error');
         }
       });
     });
-
-    this.bindPlayerFormSubmit();
   }
 
   private bindPlayerFormSubmit(): void {
@@ -1134,15 +1159,12 @@ export class Settings {
 
         this.players = await getPlayers();
         this.editingPlayerId = null;
-        const listEl = document.getElementById('players-list');
-        if (listEl) listEl.innerHTML = this.renderPlayersList();
+        this.redrawLists();
         const container = document.getElementById('add-player-form-container');
         if (container) {
           container.innerHTML = `<h3 class="card-title mb-3">Add Player</h3>${this.renderPlayerForm()}`;
         }
-        this.bindColorSwatches();
         this.bindPlayerFormSubmit();
-        this.bindPlayerForm();
       } catch (err) {
         console.error(err);
         showToast('Failed to save player', 'error');
@@ -1151,6 +1173,11 @@ export class Settings {
   }
 
   private bindGameForm(): void {
+    this.bindGameList();
+    this.bindGameFormSubmit();
+  }
+
+  private bindGameList(): void {
     document.querySelectorAll('.edit-game-btn').forEach(btn => {
       btn.addEventListener('click', (e) => {
         const gid = parseInt((e.currentTarget as HTMLElement).dataset['gameId'] ?? '', 10);
@@ -1179,17 +1206,13 @@ export class Settings {
         try {
           await deleteGame(gid);
           this.games = this.games.filter(g => g.id !== gid);
-          const listEl = document.getElementById('games-list');
-          if (listEl) listEl.innerHTML = this.renderGamesList();
-          this.bindGameForm();
+          this.redrawLists();
           showToast('Game deleted', 'info');
         } catch {
           showToast('Failed to delete game', 'error');
         }
       });
     });
-
-    this.bindGameFormSubmit();
   }
 
   private bindGameFormSubmit(): void {
@@ -1238,6 +1261,8 @@ export class Settings {
             targetScore: gameData.targetScore,
             roundLabels: gameData.roundLabels,
           });
+          const before = this.games.find(g => g.id === parseInt(editingId, 10));
+          if (before?.scoringMode !== gameData.scoringMode) await updateGameWinners(parseInt(editingId, 10));
           showToast('Game updated', 'success');
         } else {
           await createGame(gameData);
@@ -1246,14 +1271,12 @@ export class Settings {
 
         this.games = await getGames();
         this.editingGameId = null;
-        const listEl = document.getElementById('games-list');
-        if (listEl) listEl.innerHTML = this.renderGamesList();
+        this.redrawLists();
         const container = document.getElementById('add-game-form-container');
         if (container) {
           container.innerHTML = `<h3 class="card-title mb-3">Add Game</h3>${this.renderGameForm()}`;
         }
         this.bindGameFormSubmit();
-        this.bindGameForm();
       } catch (err) {
         console.error(err);
         showToast('Failed to save game', 'error');
@@ -1365,12 +1388,7 @@ export class Settings {
           const timeEl = document.getElementById('last-sync-time');
           if (timeEl) timeEl.textContent = this.formatTimestamp(this.syncConfig?.lastSync);
           await this.load();
-          const playersEl = document.getElementById('players-list');
-          if (playersEl) playersEl.innerHTML = this.renderPlayersList();
-          const gamesEl = document.getElementById('games-list');
-          if (gamesEl) gamesEl.innerHTML = this.renderGamesList();
-          this.bindPlayerForm();
-          this.bindGameForm();
+          this.redrawLists();
         }
       } finally { btn.disabled = false; btn.textContent = '↓ Pull'; }
     });
@@ -1449,12 +1467,7 @@ export class Settings {
         await importAll(data);
         showToast('Data imported successfully!', 'success');
         await this.load();
-        // Full re-render
-        const container = document.getElementById('view-container');
-        if (container) {
-          container.innerHTML = this.render();
-          this.afterRender();
-        }
+        this.reRender();
       } catch (err) {
         console.error(err);
         showToast(importErrorMessage(err), 'error');
@@ -1474,7 +1487,9 @@ export class Settings {
       try {
         const text = await file.text();
         const data = JSON.parse(text) as ExternalGameData;
-        const summary = await importExternalGame(data);
+        const chosen = await this.askScoring(data);
+        if (chosen === null) return;
+        const summary = await importExternalGame(data, chosen);
 
         const newMsg = summary.newPlayers.length > 0
           ? ` (${summary.newPlayers.length} new player${summary.newPlayers.length > 1 ? 's' : ''}: ${summary.newPlayers.join(', ')})`
@@ -1482,12 +1497,7 @@ export class Settings {
         showToast(`Imported ${summary.gameName} on ${summary.date}: ${summary.playerCount} players, ${summary.roundCount} rounds${newMsg}`, 'success');
 
         await this.load();
-        const playersEl = document.getElementById('players-list');
-        if (playersEl) playersEl.innerHTML = this.renderPlayersList();
-        const gamesEl = document.getElementById('games-list');
-        if (gamesEl) gamesEl.innerHTML = this.renderGamesList();
-        this.bindPlayerForm();
-        this.bindGameForm();
+        this.redrawLists();
       } catch (err) {
         console.error(err);
         showToast(importErrorMessage(err), 'error');
@@ -1515,6 +1525,24 @@ export class Settings {
         showToast('Failed to clear data', 'error');
       }
     });
+  }
+
+  /** The scoring mode to import with, undefined when it is clear, or null to stop. */
+  private async askScoring(data: unknown): Promise<ScoringMode | undefined | null> {
+    const question = await scoringQuestion(data);
+    if (!question) return undefined;
+    const { gameName, savedMode, fileMode } = question;
+    const how = (mode: ScoringMode): string => lowWins(mode) ? 'the lowest score wins' : 'the highest score wins';
+    const why = savedMode && fileMode
+      ? `${gameName} is saved as a game where ${how(savedMode)}, but in this file ${how(fileMode)}. Your answer also applies to matches you already have.`
+      : `The file doesn't say who wins ${gameName}.`;
+    const choice = await showChoice('Which score wins?', why, [
+      { id: 'high', label: 'The highest score wins', kind: 'primary' },
+      { id: 'low', label: 'The lowest score wins', kind: 'primary' },
+    ]);
+    if (!choice) return null;
+    const known = [savedMode, fileMode].find(m => m && lowWins(m) === (choice === 'low'));
+    return known ?? (choice === 'low' ? 'low' : 'rounds');
   }
 
   private bindThemeToggle(): void {

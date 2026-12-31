@@ -57,7 +57,12 @@ export function showChoice<T extends string>(title: string, message: string, cho
   });
 }
 
-/** Dismiss every open question. */
-export function closeDialogs(): void {
+/** Close everything that is open on top of the page. Questions count as dismissed. */
+export function closeOverlays(): void {
   for (const dismiss of [...open]) dismiss();
+  document.querySelectorAll('.modal-overlay, .modal-host').forEach(el => el.remove());
+}
+
+export function hasOverlay(): boolean {
+  return document.querySelector('.modal-overlay, .modal-host') !== null;
 }

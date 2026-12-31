@@ -1,10 +1,12 @@
 import './styles/main.css';
 import { seedDemoData } from './demo';
 import { initRouter, onRouteChange, getCurrentRoute, navigate } from './router';
-import type { ParsedRoute } from './router';
+import type { ParsedRoute, Route } from './router';
 export { showToast } from './toast';
 import { showToast } from './toast';
 import { IS_PREVIEW, storage } from './storage';
+import { closeOverlays } from './dialog';
+import { connectTabs } from './tabs';
 import { escHtml } from './utils';
 import {
   getRoomConfig, getSyncStatus, leaveRoom, notSyncedReason, parseRoomFromHash, resolveConflicts, startRoomSync,
@@ -12,15 +14,44 @@ import {
 } from './firebase-sync';
 import { askSide, askToJoinRoom } from './room-join';
 
-let _viewTeardown: (() => void) | null = null;
+interface View {
+  load(id: number): Promise<void>;
+  render(): string;
+  afterRender(): void | Promise<void>;
+  /** Show data that changed on another device or in another tab, without losing what is being typed. */
+  refresh?(): Promise<void>;
+  /** Stop timers and listeners. Nothing may draw after this. */
+  teardown?(): void;
+}
+
+const VIEWS: Record<Route, () => Promise<new () => View>> = {
+  'dashboard': async () => (await import('./views/Dashboard')).Dashboard,
+  'new-night': async () => (await import('./views/NewNight')).NewNight,
+  'match': async () => (await import('./views/ActiveMatch')).ActiveMatch,
+  'history': async () => (await import('./views/History')).History,
+  'stats': async () => (await import('./views/Stats')).Stats,
+  'settings': async () => (await import('./views/Settings')).Settings,
+  'scoreboard': async () => (await import('./views/Scoreboard')).Scoreboard,
+  'round-display': async () => (await import('./views/RoundDisplay')).RoundDisplay,
+  'score-input': async () => (await import('./views/ScoreInput')).ScoreInput,
+};
+
+let currentView: View | null = null;
+let navigation = 0;
 
 async function loadView(parsed: ParsedRoute): Promise<void> {
-  _viewTeardown?.();
-  _viewTeardown = null;
+  // A page that loads slowly must not appear over the one opened after it
+  const mine = ++navigation;
+  const isStale = (): boolean => mine !== navigation;
+
+  currentView?.teardown?.();
+  currentView = null;
+  closeOverlays();
 
   document.body.classList.toggle('scoreboard-mode', parsed.route === 'scoreboard');
   document.body.classList.toggle('round-display-mode', parsed.route === 'round-display');
   document.body.classList.toggle('score-input-mode', parsed.route === 'score-input');
+  updateNav(parsed.route);
 
   const container = document.getElementById('view-container');
   if (!container) return;
@@ -28,86 +59,17 @@ async function loadView(parsed: ParsedRoute): Promise<void> {
   container.innerHTML = '<div class="loading-view"><div class="spinner"></div></div>';
 
   try {
-  switch (parsed.route) {
-    case 'dashboard': {
-      const { Dashboard } = await import('./views/Dashboard');
-      const view = new Dashboard();
-      await view.load();
-      container.innerHTML = view.render();
-      view.afterRender();
-      break;
-    }
-    case 'new-night': {
-      const { NewNight } = await import('./views/NewNight');
-      const view = new NewNight();
-      await view.load();
-      container.innerHTML = view.render();
-      view.afterRender();
-      break;
-    }
-    case 'match': {
-      const { ActiveMatch } = await import('./views/ActiveMatch');
-      const view = new ActiveMatch();
-      await view.load(Number(parsed.params.id));
-      container.innerHTML = view.render();
-      view.afterRender();
-      break;
-    }
-    case 'history': {
-      const { History } = await import('./views/History');
-      const view = new History();
-      await view.load();
-      container.innerHTML = view.render();
-      view.afterRender();
-      break;
-    }
-    case 'stats': {
-      const { Stats } = await import('./views/Stats');
-      const view = new Stats();
-      await view.load();
-      container.innerHTML = view.render();
-      void view.afterRender();
-      _viewTeardown = () => view.teardown();
-      break;
-    }
-    case 'settings': {
-      const { Settings } = await import('./views/Settings');
-      const view = new Settings();
-      await view.load();
-      container.innerHTML = view.render();
-      view.afterRender();
-      _viewTeardown = () => view.teardown();
-      break;
-    }
-    case 'scoreboard': {
-      const { Scoreboard } = await import('./views/Scoreboard');
-      const view = new Scoreboard();
-      await view.load(Number(parsed.params.id));
-      container.innerHTML = view.render();
-      view.afterRender();
-      _viewTeardown = () => view.teardown();
-      break;
-    }
-    case 'round-display': {
-      const { RoundDisplay } = await import('./views/RoundDisplay');
-      const view = new RoundDisplay();
-      await view.load(Number(parsed.params.id));
-      container.innerHTML = view.render();
-      view.afterRender();
-      _viewTeardown = () => view.teardown();
-      break;
-    }
-    case 'score-input': {
-      const { ScoreInput } = await import('./views/ScoreInput');
-      const view = new ScoreInput();
-      await view.load(Number(parsed.params.id));
-      container.innerHTML = view.render();
-      view.afterRender();
-      break;
-    }
-  }
+    const ViewClass = await VIEWS[parsed.route]();
+    if (isStale()) return;
+    const view = new ViewClass();
+    await view.load(Number(parsed.params.id));
+    if (isStale()) return;
+    container.innerHTML = view.render();
+    currentView = view;
+    await view.afterRender();
   } catch (err) {
     console.error('View load error:', err);
+    if (isStale()) return;
     container.innerHTML = `
       <div style="padding:2rem;text-align:center;color:var(--danger)">
         <p style="font-size:1.5rem;margin-bottom:0.5rem">⚠️</p>
@@ -115,8 +77,6 @@ async function loadView(parsed: ParsedRoute): Promise<void> {
         <p style="margin-top:0.5rem;color:var(--text-muted);font-size:0.875rem">${escHtml(err instanceof Error ? err.message : err)}</p>
       </div>`;
   }
-
-  updateNav(parsed.route);
 }
 
 function updateNav(route: string): void {
@@ -238,6 +198,7 @@ async function init(): Promise<void> {
   renderAppShell();
   initRouter();
   bindSync();
+  connectTabs();
 
   // A room link only asks a question. Take it out of the address first, so a
   // reload or the back button doesn't ask again.
@@ -298,19 +259,7 @@ function bindSync(): void {
       void loadView(getCurrentRoute());
       return;
     }
-    switch (current.route) {
-      case 'match':
-        showToast('Scores updated by another device', 'info');
-        break;
-      case 'scoreboard':
-      case 'round-display': // refresh themselves
-      case 'score-input':
-      case 'new-night':
-      case 'settings': // may hold something being typed
-        break;
-      default:
-        void loadView(current);
-    }
+    currentView?.refresh?.().catch(err => console.error('Refresh failed:', err));
   });
 
   let asking = false;

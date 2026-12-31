@@ -13,7 +13,7 @@ const BUILD_NUMBER = process.env['BUILD_NUMBER']
       writeFileSync(buildFile, JSON.stringify(buildData) + '\n');
       return buildData.build;
     })();
-const APP_VERSION = '1.0.0';
+const APP_VERSION = '1.1.0';
 const BUILD_TIME = new Date().toISOString();
 // Set only by the preview workflow. Preview builds share the live app's origin,
 // so src/storage.ts gives everything they save a different name.

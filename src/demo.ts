@@ -1,4 +1,6 @@
 import { db, createPlayer, createGame, createGameNight, createMatch, addScoreEntry } from './db';
+import { storage } from './storage';
+import { localDate } from './utils';
 import type { Records } from './merge';
 
 const DEMO_NIGHTS = new Map([
@@ -30,10 +32,22 @@ export function stripDemoData({ players, games, gameNights, matches, scoreEntrie
   };
 }
 
-export async function seedDemoData(): Promise<void> {
-  const existingPlayers = await db.players.count();
-  if (existingPlayers > 0) return;
+const SEEDED_KEY = 'scorekeeper_demo_seeded';
 
+/** Fill a new, empty app with examples. Happens once, so cleared data stays cleared. */
+export async function seedDemoData(usesRoom: boolean): Promise<void> {
+  if (storage.getItem(SEEDED_KEY)) return;
+  const tables = [db.players, db.games, db.gameNights, db.matches, db.scoreEntries];
+  if (!usesRoom) {
+    await db.transaction('rw', tables, async () => {
+      const counts = await Promise.all(tables.map(t => t.count()));
+      if (counts.every(n => n === 0)) await addDemoRecords();
+    });
+  }
+  storage.setItem(SEEDED_KEY, '1');
+}
+
+async function addDemoRecords(): Promise<void> {
   const now = Date.now();
   const day = 86400000;
 
@@ -68,7 +82,7 @@ export async function seedDemoData(): Promise<void> {
   const night1Date = new Date(now - 14 * day);
   const night1Id = await createGameNight({
     title: 'Friday Night Games',
-    date: night1Date.toISOString().split('T')[0],
+    date: localDate(night1Date),
     notes: 'Great session! Close games all night.',
     createdAt: now - 14 * day,
   });
@@ -139,7 +153,7 @@ export async function seedDemoData(): Promise<void> {
   const night2Date = new Date(now - 7 * day);
   const night2Id = await createGameNight({
     title: 'Game Night Extravaganza',
-    date: night2Date.toISOString().split('T')[0],
+    date: localDate(night2Date),
     notes: 'Dave finally won something!',
     createdAt: now - 7 * day,
   });
@@ -204,6 +218,4 @@ export async function seedDemoData(): Promise<void> {
       });
     }
   }
-
-  console.log('[Demo] Seeded demo data successfully');
 }

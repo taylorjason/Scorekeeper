@@ -1,7 +1,7 @@
-import { getMatch, getGameNight, getMatchesForNight, getPlayersById, getScoreEntriesForMatch, deletedGame, db } from '../db';
+import { getMatch, getGameNight, getMatchesForNight, getPlayersById, getScoreEntriesForMatch, deletedGame, markStarted, db } from '../db';
 import { navigate } from '../router';
 import { showToast } from '../toast';
-import { escHtml, initial, safeColor, formatDuration, computeRoundDurations } from '../utils';
+import { escHtml, initial, safeColor, formatDuration, computeRoundDurations, matchStart } from '../utils';
 import { getTotalPhases, applyFirstOutSelection, reorderPlayerRows, isRoundFormBlank } from '../round-entry';
 import { finishFromForm, submitRound, undoFromForm, winnerNames, type FormContext } from '../round-form';
 import { editScore } from '../match-actions';
@@ -95,7 +95,7 @@ export class ActiveMatch {
     // Start of the current (not-yet-submitted) round = end of the last completed round
     this._roundStartMs = this.entries.length > 0
       ? Math.max(...this.entries.map(e => e.createdAt))
-      : (this.match?.createdAt ?? Date.now());
+      : matchStart(this.match);
   }
 
   private computeScores(): void {
@@ -171,7 +171,7 @@ export class ActiveMatch {
       runningTotals.set(rn, new Map(cumulative));
     }
 
-    const roundDurations = computeRoundDurations(this.entries, this.match?.createdAt ?? 0);
+    const roundDurations = computeRoundDurations(this.match!, this.entries);
 
     // Round rows — newest at top, each followed by its cumulative ∑ row
     let rows = '';
@@ -487,7 +487,7 @@ export class ActiveMatch {
 
     return `
       <main class="view match-view" aria-label="Active Match: ${escHtml(this.game.name)}">
-        <header style="display:flex; align-items:center; gap:0.75rem; padding-top:1rem; margin-bottom:0.5rem;">
+        <header class="match-topbar">
           <button class="btn btn-icon btn-sm" id="back-btn" aria-label="Go back">
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <polyline points="15 18 9 12 15 6"></polyline>
@@ -601,6 +601,7 @@ export class ActiveMatch {
 
   afterRender(): void {
     this.bindScores();
+    void markStarted(this.matchId).then(at => { if (at) this._roundStartMs = at; });
 
     document.querySelectorAll<HTMLButtonElement>('.match-pill[data-match-id]').forEach(btn => {
       btn.addEventListener('click', () => {

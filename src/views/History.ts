@@ -1,15 +1,16 @@
 import {
   getGameNights, getMatchesForNight, getScoreEntriesForMatch,
-  deleteGameNight, createMatch, reopenMatch, deletedPlayer, deletedGame, db
+  deleteGameNight, deleteMatch, createMatch, reopenMatch, deletedPlayer, deletedGame, db
 } from '../db';
 import { hasOverlay } from '../dialog';
 import { canonical } from '../merge';
 import { navigate } from '../router';
 import { tabStorage } from '../storage';
 import { showToast } from '../toast';
-import { escHtml, safeColor, computeRoundDurations, formatDuration } from '../utils';
+import { escHtml, safeColor, computeRoundDurations, formatDuration, matchStart } from '../utils';
 import { matchStandings, matchWinnerIds, phaseLabel, roundLabel } from '../ranking';
 import { getTotalPhases } from '../round-entry';
+import { dateFromPreset } from '../query-engine';
 import { PlayerOrderPicker } from '../player-order';
 import type { GameNight, Match, Player, Game, ScoreEntry } from '../types';
 
@@ -102,19 +103,6 @@ export class History {
     return result;
   }
 
-  private dateFromPreset(preset: string): string {
-    if (!preset) return '';
-    const d = new Date();
-    switch (preset) {
-      case '30d':  d.setDate(d.getDate() - 30); break;
-      case '3mo':  d.setMonth(d.getMonth() - 3); break;
-      case '6mo':  d.setMonth(d.getMonth() - 6); break;
-      case '1yr':  d.setFullYear(d.getFullYear() - 1); break;
-      default: return '';
-    }
-    return d.toISOString().slice(0, 10);
-  }
-
   render(): string {
     const filtered = this.getFilteredNights();
 
@@ -134,7 +122,7 @@ export class History {
 
     const datePresets: [string, string][] = [['', 'All'], ['30d', '30d'], ['3mo', '3mo'], ['6mo', '6mo'], ['1yr', '1yr']];
     const activePreset = datePresets.find(([val]) =>
-      this.filterDateFrom === this.dateFromPreset(val) && !this.filterDateTo
+      this.filterDateFrom === dateFromPreset(val) && !this.filterDateTo
     )?.[0] ?? null;
 
     let nightsHtml = '';
@@ -213,7 +201,8 @@ export class History {
     const isOpen = this.openNights.has(night.id!);
 
     const completedMatches = matches.filter(m => m.match.status === 'completed');
-    const activeMatches = matches.filter(m => m.match.status === 'active');
+    const lastUsed = (m: MatchDetails): number => Math.max(matchStart(m.match), ...m.entries.map(e => e.createdAt));
+    const activeMatches = matches.filter(m => m.match.status === 'active').sort((a, b) => lastUsed(b) - lastUsed(a));
 
     const meta = [
       `${matches.length} match${matches.length !== 1 ? 'es' : ''}`,
@@ -287,6 +276,7 @@ export class History {
           <span style="margin-left:auto;display:flex;gap:0.35rem;align-items:center">
             ${hasRounds ? `<button class="btn btn-sm btn-secondary view-scores-btn" data-match-id="${escHtml(md.match.id)}" style="font-size:0.7rem;padding:2px 8px">📊 ${maxRound} round${maxRound !== 1 ? 's' : ''}</button>` : ''}
             ${isCompleted ? `<button class="btn btn-sm btn-secondary reopen-match-btn" data-match-id="${escHtml(md.match.id)}" style="font-size:0.7rem;padding:2px 8px">↩ Re-open</button>` : ''}
+            <button class="btn btn-sm btn-secondary delete-match-btn" data-match-id="${escHtml(md.match.id)}" style="font-size:0.7rem;padding:2px 8px" aria-label="Delete this ${escHtml(md.game.name)} match">🗑</button>
           </span>
         </div>
         <div style="padding-left: 0.25rem">
@@ -312,7 +302,7 @@ export class History {
       return false;
     };
 
-    const roundDurations = computeRoundDurations(md.entries, md.match.createdAt);
+    const roundDurations = computeRoundDurations(md.match, md.entries);
 
     // Header: players in match order
     const headerCells = md.players.map(p =>
@@ -423,11 +413,11 @@ export class History {
     const existing = document.getElementById('add-match-modal');
     if (existing) existing.remove();
 
-    const gameOptions = this.allGames.map(g =>
+    const gameOptions = this.allGames.filter(g => !g.archived).map(g =>
       `<option value="${escHtml(g.id)}">${escHtml(g.name)}</option>`
     ).join('');
 
-    const playerChecks = this.allPlayers.map(p => `
+    const playerChecks = this.allPlayers.filter(p => p.active).map(p => `
       <label class="flex items-center gap-2" style="padding:0.25rem 0; cursor:pointer">
         <input type="checkbox" name="player" value="${escHtml(p.id)}" style="accent-color:${safeColor(p.color)}">
         <span class="player-dot" style="background:${safeColor(p.color)}"></span>
@@ -565,7 +555,7 @@ export class History {
     // Date preset buttons
     document.querySelectorAll<HTMLButtonElement>('[data-date-preset]').forEach(btn => {
       btn.addEventListener('click', () => {
-        this.filterDateFrom = this.dateFromPreset(btn.dataset['datePreset'] ?? '');
+        this.filterDateFrom = dateFromPreset(btn.dataset['datePreset'] ?? '');
         this.filterDateTo = '';
         const toEl = document.getElementById('date-to') as HTMLInputElement | null;
         if (toEl) toEl.value = '';
@@ -636,6 +626,24 @@ export class History {
         } catch (err) {
           console.error(err);
           showToast('Failed to delete game night', 'error');
+        }
+      });
+    });
+
+    // Delete match buttons
+    document.querySelectorAll<HTMLButtonElement>('.delete-match-btn').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        const id = Number(btn.dataset['matchId']);
+        const md = this.nights.flatMap(n => n.matches).find(m => m.match.id === id);
+        if (!md || !confirm(`Delete this ${md.game.name} match and its scores? This cannot be undone.`)) return;
+        try {
+          await deleteMatch(id);
+          await this.load();
+          if (this.active) this.refreshList();
+          showToast('Match deleted', 'info');
+        } catch (err) {
+          console.error(err);
+          showToast('Failed to delete match', 'error');
         }
       });
     });
@@ -725,7 +733,7 @@ export class History {
     const gameSelect = document.getElementById('game-filter-select') as HTMLSelectElement | null;
     if (gameSelect) gameSelect.value = this.filterGameId !== null ? String(this.filterGameId) : '';
     const activePreset = ['', '30d', '3mo', '6mo', '1yr'].find(val =>
-      this.filterDateFrom === this.dateFromPreset(val) && !this.filterDateTo
+      this.filterDateFrom === dateFromPreset(val) && !this.filterDateTo
     ) ?? null;
     document.querySelectorAll<HTMLButtonElement>('[data-date-preset]').forEach(btn => {
       btn.classList.toggle('active', btn.dataset['datePreset'] === activePreset);

@@ -1,4 +1,4 @@
-import { getMatch, getPlayersById, getScoreEntriesForMatch, deletedGame, db } from '../db';
+import { getMatch, getPlayersById, getScoreEntriesForMatch, deletedGame, markStarted, db } from '../db';
 import { canonical } from '../merge';
 import { navigate } from '../router';
 import { escHtml, safeColor } from '../utils';
@@ -130,6 +130,8 @@ export class ScoreInput {
           <div class="si-player-info">
             <div class="si-player-name">${escHtml(p.displayName)}</div>
           </div>
+          <button type="button" class="si-sign" data-sign-for="${escHtml(p.id)}" aria-pressed="false"
+            aria-label="Make ${escHtml(p.displayName)}'s score negative">±</button>
           <input class="si-score-input" type="number" id="score-input-${escHtml(p.id)}"
             placeholder="0" step="1" inputmode="numeric"
             aria-label="${escHtml(p.displayName)} score" />
@@ -176,6 +178,7 @@ export class ScoreInput {
   }
 
   afterRender(): void {
+    void markStarted(this.matchId);
     document.getElementById('si-close')?.addEventListener('click', () => {
       if (window.history.length > 1) window.history.back();
       else navigate('dashboard');
@@ -187,6 +190,26 @@ export class ScoreInput {
     document.getElementById('si-undo')?.addEventListener('click', () => void this.run(undoFromForm));
     document.getElementById('si-finish')?.addEventListener('click', () => {
       void this.run(async form => await finishFromForm(form) !== 'kept');
+    });
+
+    // The phone's number pad has no minus key
+    document.querySelectorAll<HTMLButtonElement>('.si-sign').forEach(btn => {
+      const input = document.getElementById(`score-input-${btn.dataset['signFor']}`) as HTMLInputElement;
+      const show = (negative: boolean): void => {
+        btn.setAttribute('aria-pressed', String(negative));
+        if (input.value === '') input.placeholder = negative ? '−' : '0';
+      };
+      btn.addEventListener('click', () => {
+        const negative = btn.getAttribute('aria-pressed') !== 'true';
+        if (Number(input.value)) input.value = String(-Number(input.value));
+        show(negative);
+        input.focus();
+      });
+      input.addEventListener('input', () => {
+        // Tapped before typing: the minus applies to what is typed next
+        if (btn.getAttribute('aria-pressed') === 'true' && Number(input.value) > 0) input.value = `-${input.value}`;
+        else if (input.value !== '') show(Number(input.value) < 0);
+      });
     });
 
     // First-out: reorder rows, zero score, focus next

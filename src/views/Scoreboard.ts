@@ -3,7 +3,7 @@ import { navigate } from '../router';
 import { notSyncedReason, REMOTE_UPDATED, SYNC_STATUS } from '../firebase-sync';
 import { matchStandings, phaseLabel, roundLabel } from '../ranking';
 import { getTotalPhases } from '../round-entry';
-import { escHtml, safeColor, formatDuration, computeRoundDurations } from '../utils';
+import { escHtml, safeColor, formatDuration, computeRoundDurations, matchStart } from '../utils';
 import {
   currentRoundComment, loadRoundCommentSettings, saveRoundCommentSettings, ScoreboardSpeaker,
 } from '../round-comment';
@@ -216,16 +216,16 @@ export class Scoreboard {
 
   private _footerText(): string {
     const notSynced = notSyncedReason();
-    return `Updated ${this.lastUpdated.toLocaleTimeString()} · ${formatDuration(this._totalDuration())} total`
+    const duration = this._totalDuration();
+    return `Updated ${this.lastUpdated.toLocaleTimeString()}`
+      + (duration > 0 ? ` · ${formatDuration(duration)} total` : '')
       + (notSynced ? ` · ⚠️ Not synced: ${notSynced}` : '');
   }
 
   private _totalDuration(): number {
-    const start = this.match?.createdAt ?? Date.now();
-    if (this.match?.status === 'completed' && this.entries.length > 0) {
-      return Math.max(...this.entries.map(e => e.createdAt)) - start;
-    }
-    return Date.now() - start;
+    if (!this.match) return 0;
+    const end = this.match.status === 'completed' ? Math.max(0, ...this.entries.map(e => e.createdAt)) : Date.now();
+    return end - matchStart(this.match);
   }
 
   private _renderTableView(): string {
@@ -243,7 +243,7 @@ export class Scoreboard {
       </th>`).join('')}
     </tr>`;
 
-    const roundDurations = computeRoundDurations(this.entries, this.match?.createdAt ?? 0);
+    const roundDurations = computeRoundDurations(this.match!, this.entries);
     const bodyRows = rounds.map(r => {
       const dur = roundDurations.get(r);
       const durHtml = dur !== undefined ? ` <span class="sbt-dur">${formatDuration(dur)}</span>` : '';

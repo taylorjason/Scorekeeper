@@ -244,11 +244,12 @@ export class Stats {
         </table>
       `;
 
-    const gameStatsHtml = this.games.length > 0 ? `
+    const shownGames = this.games.filter(g => !g.archived);
+    const gameStatsHtml = shownGames.length > 0 ? `
       <section class="card mb-4" aria-labelledby="game-stats-heading">
         <h2 class="card-title mb-3" id="game-stats-heading">Game Overview</h2>
         <div id="game-stats-list">
-          ${this.games.map(g => `
+          ${shownGames.map(g => `
             <div class="flex items-center gap-3 mb-2" style="padding: 0.5rem 0; border-bottom: 1px solid var(--border)">
               <div class="flex-1">
                 <div class="font-semibold text-sm">${escHtml(g.name)}</div>
@@ -468,7 +469,7 @@ export class Stats {
     `).join('');
 
     const chartHeight = Math.max(180, this.queryResults.length * 36 + 48);
-    const groupLabel = q.groupBy === 'player' ? 'Player' : q.groupBy === 'game' ? 'Game' : 'Month';
+    const groupLabel = q.groupBy === 'player' ? 'Player' : q.groupBy === 'game' ? 'Game' : q.groupBy === 'month' ? 'Month' : 'Day';
 
     return `
       <section class="card" aria-label="Query results">
@@ -947,7 +948,8 @@ export class Stats {
     document.querySelectorAll<HTMLButtonElement>('.custom-stat-delete').forEach(btn => {
       btn.addEventListener('click', () => {
         const id = btn.dataset['statId'];
-        if (!id) return;
+        const stat = this.customStats.find(s => s.id === id);
+        if (!id || !stat || !confirm(`Delete the stat "${stat.name}"?`)) return;
         this.customStats = this.customStats.filter(s => s.id !== id);
         this._evaluatedStats.delete(id);
         saveCustomStats(this.customStats);

@@ -45,7 +45,7 @@ type Checks = Record<string, (v: unknown) => boolean>;
 const TABLES: Record<string, { label: string; checks: Checks }> = {
   players: {
     label: 'Player',
-    checks: { displayName: name, color: isColor, active: v => typeof v === 'boolean', createdAt: isNumber },
+    checks: { displayName: name, color: isColor, active: v => typeof v === 'boolean', archived: optional(v => typeof v === 'boolean'), createdAt: isNumber },
   },
   games: {
     label: 'Game',
@@ -53,6 +53,7 @@ const TABLES: Record<string, { label: string; checks: Checks }> = {
       name, createdAt: isNumber,
       scoringMode: v => typeof v === 'string' && Object.hasOwn(MODES, v),
       rules: optional(text), targetScore: optional(isNumber), roundLabels: optional(listOf(name)),
+      archived: optional(v => typeof v === 'boolean'),
     },
   },
   gameNights: {
@@ -65,6 +66,7 @@ const TABLES: Record<string, { label: string; checks: Checks }> = {
       // Players, games and nights that no longer exist are fine: old backups refer to deleted ones.
       gameNightId: isId, gameId: isId, playerIds: listOf(isId), createdAt: isNumber,
       status: v => typeof v === 'string' && Object.hasOwn(STATUSES, v),
+      startedAt: optional(isNumber),
       winnerId: optional(isId),
       winnerIds: optional(listOf(isId)),
       firstDealerIndex: optional(v => Number.isSafeInteger(v) && (v as number) >= 0),

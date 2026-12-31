@@ -148,6 +148,7 @@ function mergeRow(table: TableName, base: Row | undefined, local: Row, remote: R
     if (same(pick(l), pick(r)) || same(pick(l), pick(b))) from = r;
     else if (same(pick(r), pick(b))) from = l;
     else if (group[0] === 'roundComment') from = commentTime(l) > commentTime(r) ? l : r; // the newest one is showing
+    else if (group[0] === 'startedAt') from = Number(l['startedAt'] ?? Infinity) < Number(r['startedAt'] ?? Infinity) ? l : r;
     else from = clash() === 'local' ? l : r;
     for (const k of group) if (from[k] !== undefined) result[k] = from[k];
   }
@@ -199,7 +200,7 @@ export function mergeData(base: Records | null, localIn: Records, remote: Record
   const wholeMatch = new Map<number, Side>();
   const unit = (d: Records, id: number) => {
     const m = d.matches.find(x => x.id === id);
-    return m && [{ ...m, roundComment: undefined }, d.scoreEntries.filter(e => e.matchId === id).sort((x, y) => x.id! - y.id!)];
+    return m && [{ ...m, roundComment: undefined, startedAt: undefined }, d.scoreEntries.filter(e => e.matchId === id).sort((x, y) => x.id! - y.id!)];
   };
   const localMatches = byId(local.matches), remoteMatches = byId(remote.matches);
   for (const m of b.matches) {

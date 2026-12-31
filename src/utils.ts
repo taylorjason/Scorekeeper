@@ -1,4 +1,4 @@
-import type { ScoreEntry } from './types';
+import type { Match, ScoreEntry } from './types';
 
 /** Escape any value for use in HTML text or a quoted attribute. */
 export function escHtml(value: unknown): string {
@@ -32,7 +32,18 @@ export function formatDuration(ms: number): string {
   return `${sec}s`;
 }
 
-export function computeRoundDurations(entries: ScoreEntry[], matchStart: number): Map<number, number> {
+/** Today, or `date`, as YYYY-MM-DD on this device's calendar. */
+export function localDate(date = new Date()): string {
+  const two = (n: number): string => String(n).padStart(2, '0');
+  return `${date.getFullYear()}-${two(date.getMonth() + 1)}-${two(date.getDate())}`;
+}
+
+export function matchStart(match: Match): number {
+  return match.startedAt ?? match.createdAt;
+}
+
+/** How long each round took. Leaves out rounds saved in one go, such as imported ones. */
+export function computeRoundDurations(match: Match, entries: ScoreEntry[]): Map<number, number> {
   const roundEnds = new Map<number, number>();
   for (const e of entries) {
     const cur = roundEnds.get(e.roundNumber) ?? 0;
@@ -40,10 +51,10 @@ export function computeRoundDurations(entries: ScoreEntry[], matchStart: number)
   }
   const roundNums = [...roundEnds.keys()].sort((a, b) => a - b);
   const result = new Map<number, number>();
-  let prevEnd = matchStart;
+  let prevEnd = matchStart(match);
   for (const rn of roundNums) {
     const end = roundEnds.get(rn)!;
-    result.set(rn, end - prevEnd);
+    if (end > prevEnd) result.set(rn, end - prevEnd);
     prevEnd = end;
   }
   return result;

@@ -1,7 +1,7 @@
 import {
   getPlayers, createPlayer, updatePlayer, deletePlayer,
   getGames, createGame, updateGame, deleteGame,
-  exportAll, importAll, db
+  exportAll, importAll, clearAll
 } from '../db';
 import { importExternalGame, scoringQuestion } from '../import-game';
 import { updateGameWinners } from '../match-actions';
@@ -20,8 +20,9 @@ import { SNARK_LEVELS, loadRoundCommentSettings, saveRoundCommentSettings } from
 import { loadApiKey } from '../custom-stats';
 import { getVoices, speak, speechSupported } from '../speech';
 import { showToast } from '../toast';
-import { IS_PREVIEW, storage } from '../storage';
-import { escHtml, initial, safeColor } from '../utils';
+import { IS_PREVIEW } from '../storage';
+import { getTheme, setTheme } from '../theme';
+import { escHtml, initial, localDate, safeColor } from '../utils';
 import { PLAYER_COLORS } from '../constants';
 import type { Player, Game, ScoringMode, SyncConfig, FirebaseRoomConfig } from '../types';
 import {
@@ -55,8 +56,7 @@ export class Settings {
   }
 
   render(): string {
-    const theme = document.documentElement.getAttribute('data-theme') ?? 'dark';
-    const isDark = theme !== 'light';
+    const isDark = getTheme() === 'dark';
     const t = this.activeTab;
     const panel = (id: typeof t) => id === t ? '' : 'style="display:none"';
 
@@ -215,7 +215,7 @@ export class Settings {
                   <div class="text-sm text-muted">Use dark theme</div>
                 </div>
                 <label class="toggle" aria-label="Toggle dark mode">
-                  <input type="checkbox" id="theme-toggle" ${isDark ? 'checked' : ''} role="switch" aria-checked="${isDark}" />
+                  <input type="checkbox" id="dark-mode-switch" ${isDark ? 'checked' : ''} role="switch" aria-checked="${isDark}" />
                   <span class="toggle-slider"></span>
                 </label>
               </div>
@@ -446,10 +446,9 @@ export class Settings {
   }
 
   private renderPlayersList(): string {
-    if (this.players.length === 0) {
-      return `<p class="text-sm text-muted">No players yet. Add one below.</p>`;
-    }
-    return this.players.map(p => `
+    const shown = this.players.filter(p => !p.archived);
+    if (shown.length === 0) return this.emptyList('players') + this.renderArchived('player');
+    return shown.map(p => `
       <div class="player-list-item" data-player-id="${escHtml(p.id)}">
         <div class="player-avatar player-avatar-sm" style="background:${safeColor(p.color)}">
           ${initial(p.displayName)}
@@ -467,7 +466,29 @@ export class Settings {
           </button>
         </div>
       </div>
-    `).join('');
+    `).join('') + this.renderArchived('player');
+  }
+
+  private emptyList(what: string): string {
+    return `<p class="text-sm text-muted">No ${what} yet. Add one below.</p>`;
+  }
+
+  /** Deleted players or games that old matches still show. */
+  private renderArchived(kind: 'player' | 'game'): string {
+    const rows = kind === 'player'
+      ? this.players.filter(p => p.archived).map(p => ({ id: p.id, name: p.displayName }))
+      : this.games.filter(g => g.archived).map(g => ({ id: g.id, name: g.name }));
+    if (rows.length === 0) return '';
+    return `
+      <details class="mt-2">
+        <summary class="text-sm text-muted" style="cursor:pointer">Deleted, still shown in old matches (${rows.length})</summary>
+        ${rows.map(r => `
+          <div class="flex items-center gap-2" style="padding:0.4rem 0">
+            <span class="text-sm flex-1">${escHtml(r.name)}</span>
+            <button type="button" class="btn btn-secondary btn-sm restore-${kind}-btn" data-id="${escHtml(r.id)}"
+              aria-label="Restore ${escHtml(r.name)}">Restore</button>
+          </div>`).join('')}
+      </details>`;
   }
 
   private renderPlayerForm(player?: Player): string {
@@ -514,10 +535,9 @@ export class Settings {
   }
 
   private renderGamesList(): string {
-    if (this.games.length === 0) {
-      return `<p class="text-sm text-muted">No games yet. Add one below.</p>`;
-    }
-    return this.games.map(g => `
+    const shown = this.games.filter(g => !g.archived);
+    if (shown.length === 0) return this.emptyList('games') + this.renderArchived('game');
+    return shown.map(g => `
       <div class="game-list-item" data-game-id="${escHtml(g.id)}">
         <span style="font-size:1.25rem">🎯</span>
         <div class="flex-1">
@@ -533,7 +553,7 @@ export class Settings {
           </button>
         </div>
       </div>
-    `).join('');
+    `).join('') + this.renderArchived('game');
   }
 
   private renderGameForm(game?: Game): string {
@@ -795,6 +815,8 @@ export class Settings {
     document.querySelectorAll<HTMLButtonElement>('.sf-del-custom').forEach(btn => {
       btn.addEventListener('click', () => {
         const id = btn.dataset['customId']!;
+        const field = this.fieldConfig.customFields.find(cf => cf.id === id);
+        if (!field || !confirm(`Delete the custom field "${field.label}"?`)) return;
         this.fieldConfig.customFields = this.fieldConfig.customFields.filter(cf => cf.id !== id);
         saveFieldConfig(this.fieldConfig);
         this._refreshStatsTab();
@@ -1018,6 +1040,14 @@ export class Settings {
     if (gamesEl) gamesEl.innerHTML = this.renderGamesList();
     this.bindPlayerList();
     this.bindGameList();
+    const onRestore = (kind: string, restore: (id: number) => Promise<void>): void =>
+      document.querySelectorAll<HTMLButtonElement>(`.restore-${kind}-btn`).forEach(btn =>
+        btn.addEventListener('click', async () => {
+          await restore(Number(btn.dataset['id']));
+          await this.refresh();
+        }));
+    onRestore('player', id => updatePlayer(id, { archived: undefined, active: true }));
+    onRestore('game', id => updateGame(id, { archived: undefined }));
   }
 
   async refresh(): Promise<void> {
@@ -1099,12 +1129,11 @@ export class Settings {
         const pid = parseInt((e.currentTarget as HTMLElement).dataset['playerId'] ?? '', 10);
         const player = this.players.find(p => p.id === pid);
         if (!player) return;
-        if (!confirm(`Delete player "${player.displayName}"? This will not affect existing match records.`)) return;
+        if (!confirm(`Delete player "${player.displayName}"? Matches they played keep their name and scores.`)) return;
         try {
-          await deletePlayer(pid);
-          this.players = this.players.filter(p => p.id !== pid);
-          this.redrawLists();
-          showToast('Player deleted', 'info');
+          const result = await deletePlayer(pid);
+          await this.refresh();
+          showToast(result === 'archived' ? 'Player deleted. Old matches still show them.' : 'Player deleted', 'info');
         } catch {
           showToast('Failed to delete player', 'error');
         }
@@ -1136,6 +1165,9 @@ export class Settings {
         return;
       }
       if (nameError) nameError.textContent = '';
+      const saveBtn = document.getElementById('save-player-btn') as HTMLButtonElement;
+      if (saveBtn.disabled) return;
+      saveBtn.disabled = true; // a second tap must not save again
 
       const playerData = {
         displayName: name,
@@ -1167,6 +1199,7 @@ export class Settings {
         this.bindPlayerFormSubmit();
       } catch (err) {
         console.error(err);
+        saveBtn.disabled = false;
         showToast('Failed to save player', 'error');
       }
     });
@@ -1202,12 +1235,11 @@ export class Settings {
         const gid = parseInt((e.currentTarget as HTMLElement).dataset['gameId'] ?? '', 10);
         const game = this.games.find(g => g.id === gid);
         if (!game) return;
-        if (!confirm(`Delete game "${game.name}"? This will not affect existing match records.`)) return;
+        if (!confirm(`Delete game "${game.name}"? Matches of this game are kept.`)) return;
         try {
-          await deleteGame(gid);
-          this.games = this.games.filter(g => g.id !== gid);
-          this.redrawLists();
-          showToast('Game deleted', 'info');
+          const result = await deleteGame(gid);
+          await this.refresh();
+          showToast(result === 'archived' ? 'Game deleted. Old matches still show it.' : 'Game deleted', 'info');
         } catch {
           showToast('Failed to delete game', 'error');
         }
@@ -1237,6 +1269,9 @@ export class Settings {
         return;
       }
       if (nameError) nameError.textContent = '';
+      const saveBtn = document.getElementById('save-game-btn') as HTMLButtonElement;
+      if (saveBtn.disabled) return;
+      saveBtn.disabled = true; // a second tap must not save again
 
       const roundLabels = labelsInput.value
         .split('\n')
@@ -1279,6 +1314,7 @@ export class Settings {
         this.bindGameFormSubmit();
       } catch (err) {
         console.error(err);
+        saveBtn.disabled = false;
         showToast('Failed to save game', 'error');
       }
     });
@@ -1360,7 +1396,10 @@ export class Settings {
       try {
         saveSyncConfig(config);
         this.syncConfig = config;
-        const result = await syncToGitHub(config);
+        const result = await syncToGitHub(config, async () =>
+          await showChoice('Replace the backup there?', 'It holds a version this device has not seen, perhaps from another device. Pull it first if you want to keep it.', [
+            { id: 'replace', label: 'Replace it with my data', kind: 'danger' },
+          ]) === 'replace');
         showToast(result.message, result.ok ? 'success' : 'error');
         if (result.ok) {
           this.syncConfig = getSyncConfig();
@@ -1442,7 +1481,7 @@ export class Settings {
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
         a.href = url;
-        a.download = `scorekeeper-export-${new Date().toISOString().split('T')[0]}.json`;
+        a.download = `scorekeeper-export-${localDate()}.json`;
         a.click();
         URL.revokeObjectURL(url);
         showToast('Data exported!', 'success');
@@ -1507,21 +1546,27 @@ export class Settings {
     });
 
     document.getElementById('clear-data-btn')?.addEventListener('click', async () => {
-      if (!confirm('Clear ALL data? This permanently deletes all players, games, nights, and scores. This CANNOT be undone.')) return;
-      if (!confirm('Are you absolutely sure? All data will be lost forever.')) return;
+      const inRoom = isFirebaseSyncActive();
+      const what = 'This deletes all players, games, nights and scores. The last copy stays under Backups on This Device, below.';
+      const choice = await showChoice('Clear all data?', what + (inRoom ? '\n\nThis device is connected to a room.' : ''), inRoom ? [
+        { id: 'device', label: 'This device only (leaves the room)', kind: 'primary' },
+        { id: 'room', label: 'Everyone in this room', kind: 'danger' },
+      ] : [{ id: 'device', label: 'Clear all data', kind: 'danger' }]);
+      if (!choice) return;
       try {
-        await db.transaction('rw', [
-          db.players, db.games, db.gameNights, db.matches, db.scoreEntries
-        ], async () => {
-          await db.players.clear();
-          await db.games.clear();
-          await db.gameNights.clear();
-          await db.matches.clear();
-          await db.scoreEntries.clear();
-        });
-        showToast('All data cleared', 'info');
-        window.location.reload();
-      } catch {
+        await saveBackup('Before clearing all data', await exportAll());
+        if (choice === 'device') leaveRoom();
+        await clearAll();
+        if (choice === 'room') {
+          const result = await syncNow();
+          showToast(result.ok ? 'All data cleared for everyone in the room' : `Cleared here, but not in the room yet. ${result.message}`, result.ok ? 'info' : 'error');
+        } else {
+          showToast('All data cleared', 'info');
+        }
+        await this.load();
+        this.reRender();
+      } catch (err) {
+        console.error(err);
         showToast('Failed to clear data', 'error');
       }
     });
@@ -1546,13 +1591,7 @@ export class Settings {
   }
 
   private bindThemeToggle(): void {
-    const toggle = document.getElementById('theme-toggle') as HTMLInputElement | null;
-    toggle?.addEventListener('change', () => {
-      const isDark = toggle.checked;
-      const theme = isDark ? 'dark' : 'light';
-      document.documentElement.setAttribute('data-theme', theme);
-      storage.setItem('theme', theme);
-      toggle.setAttribute('aria-checked', String(isDark));
-    });
+    const toggle = document.getElementById('dark-mode-switch') as HTMLInputElement | null;
+    toggle?.addEventListener('change', () => setTheme(toggle.checked ? 'dark' : 'light'));
   }
 }

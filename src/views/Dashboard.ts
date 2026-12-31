@@ -2,7 +2,7 @@ import { getGameNights, getActiveMatch } from '../db';
 import { computeLeaderboard } from '../stats';
 import { navigate } from '../router';
 import { tabStorage } from '../storage';
-import { escHtml, safeColor } from '../utils';
+import { escHtml, localDate, safeColor } from '../utils';
 import type { GameNight, Match } from '../types';
 
 export class Dashboard {
@@ -24,12 +24,12 @@ export class Dashboard {
 
   private formatDate(dateStr: string): string {
     const d = new Date(dateStr + 'T00:00:00');
-    const now = new Date();
-    const diff = Math.floor((now.getTime() - d.getTime()) / 86400000);
+    const today = new Date(localDate() + 'T00:00:00');
+    const diff = Math.round((today.getTime() - d.getTime()) / 86400000); // rounded, days can be 23 or 25 hours
     if (diff === 0) return 'Today';
     if (diff === 1) return 'Yesterday';
-    if (diff < 7) return `${diff} days ago`;
-    return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: diff > 365 ? 'numeric' : undefined });
+    if (diff > 1 && diff < 7) return `${diff} days ago`;
+    return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: d.getFullYear() !== today.getFullYear() ? 'numeric' : undefined });
   }
 
   private rankIcon(rank: number): string {
@@ -47,7 +47,7 @@ export class Dashboard {
     let activeMatchHtml = '';
     if (this.activeMatch) {
       activeMatchHtml = `
-        <div class="card card-clickable mb-4" id="active-match-banner" role="button"
+        <button type="button" class="card card-clickable mb-4" id="active-match-banner"
           aria-label="Resume active match" data-match-id="${escHtml(this.activeMatch.id)}">
           <div class="flex items-center gap-3">
             <span style="font-size:1.5rem">🎮</span>
@@ -55,9 +55,9 @@ export class Dashboard {
               <div class="font-semibold">Active Match in Progress</div>
               <div class="text-sm text-muted">Tap to resume scoring</div>
             </div>
-            <span style="margin-left:auto; color:var(--primary)">›</span>
+            <span style="margin-left:auto; color:var(--primary-text)">›</span>
           </div>
-        </div>
+        </button>
       `;
     }
 
@@ -72,7 +72,7 @@ export class Dashboard {
       `;
     } else {
       recentNightsHtml = this.gameNights.map(night => `
-        <div class="card card-clickable mb-3 night-card" data-night-id="${escHtml(night.id)}" role="button" aria-label="Open ${escHtml(night.title)}">
+        <button type="button" class="card card-clickable mb-3 night-card" data-night-id="${escHtml(night.id)}" aria-label="Open ${escHtml(night.title)}">
           <div class="flex items-center gap-3">
             <div>
               <div class="history-date">${escHtml(this.formatDate(night.date))}</div>
@@ -80,7 +80,7 @@ export class Dashboard {
             </div>
             <span style="margin-left:auto; color:var(--text-muted)">›</span>
           </div>
-        </div>
+        </button>
       `).join('');
     }
 

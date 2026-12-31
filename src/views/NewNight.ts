@@ -1,7 +1,7 @@
 import { getPlayers, getGames, createGameNight, createMatch } from '../db';
 import { navigate } from '../router';
 import { showToast } from '../toast';
-import { escHtml, safeColor } from '../utils';
+import { escHtml, localDate, safeColor } from '../utils';
 import { PlayerOrderPicker } from '../player-order';
 import type { Player, Game } from '../types';
 
@@ -29,11 +29,11 @@ export class NewNight {
   async load(): Promise<void> {
     const [players, games] = await Promise.all([getPlayers(), getGames()]);
     this.players = players.filter(p => p.active);
-    this.games = games;
+    this.games = games.filter(g => !g.archived);
   }
 
   render(): string {
-    const today = new Date().toISOString().split('T')[0];
+    const today = localDate();
 
     const gameOptions = this.games.length === 0
       ? '<option value="">No games — add in Settings</option>'
@@ -330,7 +330,7 @@ export class NewNight {
     try {
       const nightId = await createGameNight({
         title,
-        date: dateInput.value || new Date().toISOString().split('T')[0],
+        date: dateInput.value || localDate(),
         notes: notesInput.value.trim() || undefined,
         createdAt: Date.now(),
       });

@@ -1,7 +1,7 @@
-import { db } from './db';
+import { db, deletedGame, deletedPlayer } from './db';
 import { matchWinnerIds } from './ranking';
 import { storage } from './storage';
-import { computeRoundDurations } from './utils';
+import { computeRoundDurations, localDate } from './utils';
 import type { Player, Game, GameNight, ScoreEntry } from './types';
 
 // ── Core row type ────────────────────────────────────────────────────────────
@@ -327,13 +327,13 @@ export async function buildFactTable(): Promise<StatRow[]> {
   const rows: StatRow[] = [];
 
   for (const match of matches) {
-    const game  = gameMap.get(match.gameId);
+    const game  = gameMap.get(match.gameId) ?? deletedGame(match.gameId);
     const night = nightMap.get(match.gameNightId);
-    if (!game || !night) continue;
+    if (!night) continue;
 
     const entries   = entriesByMatch.get(match.id!) ?? [];
     const winnerIds = matchWinnerIds(match, game, entries);
-    const durations = computeRoundDurations(entries, match.createdAt);
+    const durations = computeRoundDurations(match, entries);
 
     const nightOrder = nightMatchOrder.get(match.gameNightId) ?? [];
     const matchIndexInNight = nightOrder.indexOf(match.id!);
@@ -345,8 +345,7 @@ export async function buildFactTable(): Promise<StatRow[]> {
     const quarter   = Math.ceil(month / 3);
 
     for (const entry of entries) {
-      const player = playerMap.get(entry.playerId);
-      if (!player) continue;
+      const player = playerMap.get(entry.playerId) ?? deletedPlayer(entry.playerId);
 
       let isFirstOut = entry.note === 'first_out';
       if (!isFirstOut && entry.note) {
@@ -389,6 +388,11 @@ export function evaluateCondition(
 
   const raw = def.extract(row);
   const cv  = cond.value;
+
+  if (def.type === 'date') {
+    if (!cv) return true; // no date picked yet
+    return cond.operator === 'gte' ? String(raw) >= String(cv) : String(raw) <= String(cv);
+  }
 
   switch (cond.operator) {
     case 'eq':       return String(raw) === String(cv);
@@ -465,18 +469,22 @@ export function runQuery(
   }
 
   // 5. Aggregate
-  const results: StatResult[] = [];
-  for (const [, acc] of groups) {
+  const results: (StatResult & { key: string })[] = [];
+  for (const [key, acc] of groups) {
     const v = aggregate(acc.values, query.metric);
     if (v === undefined) continue;
-    results.push({ label: acc.label, value: v, color: acc.color, sampleSize: acc.values.length });
+    results.push({ key, label: acc.label, value: v, color: acc.color, sampleSize: acc.values.length });
   }
 
-  // 6. Sort
+  // 6. Sort: time groups in time order, the rest by value
+  if (query.groupBy === 'month' || query.groupBy === 'dayOfWeek') {
+    results.sort((a, b) => a.key.localeCompare(b.key));
+    return results.map(({ key: _, ...r }) => r);
+  }
   const asc = query.metric === 'min' || query.field === 'roundDuration';
   results.sort((a, b) => asc ? a.value - b.value : b.value - a.value);
 
-  return results;
+  return results.map(({ key: _, ...r }) => r);
 }
 
 function aggregate(values: number[], metric: MetricFn): number | undefined {
@@ -502,7 +510,7 @@ export function dateFromPreset(preset: string): string {
     case '1yr': d.setFullYear(d.getFullYear() - 1); break;
     default:    return '';
   }
-  return d.toISOString().slice(0, 10);
+  return localDate(d);
 }
 
 export function fieldLabel(field: FieldKey, metric: MetricFn): string {

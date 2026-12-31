@@ -42,7 +42,7 @@ describe('runQuery', () => {
     expect(result[0]).toMatchObject({ value: 7, sampleSize: 4 });
   });
 
-  it.fails('filters by date', async () => {
+  it('filters by date', async () => {
     const { runQuery } = await import('../src/query-engine');
     const result = runQuery(await facts(), {
       metric: 'count', field: 'value', groupBy: 'none',
@@ -51,7 +51,7 @@ describe('runQuery', () => {
     expect(result[0]?.value).toBe(4);
   });
 
-  it.fails('lists months in time order', async () => {
+  it('lists months in time order', async () => {
     const { runQuery } = await import('../src/query-engine');
     const result = runQuery(await facts(), { metric: 'count', field: 'isWin', groupBy: 'month', conditions: [] });
     expect(result.map(r => r.label)).toEqual(['2026-01', '2026-02']);

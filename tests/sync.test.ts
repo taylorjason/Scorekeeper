@@ -292,7 +292,7 @@ describe('joining a room', () => {
     const a = await device();
     const { askToJoinRoom } = await import('../src/room-join');
     const { seedDemoData } = await import('../src/demo');
-    await seedDemoData();
+    await seedDemoData(false);
     await a.createPlayer({ displayName: 'Zoe', color: '#3b82f6', active: true, createdAt: 7 });
     const seen: string[] = [];
     const joining = askToJoinRoom('test-room');

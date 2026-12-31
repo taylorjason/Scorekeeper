@@ -72,7 +72,7 @@ export async function computePlayerStats(playerId: number): Promise<PlayerStats>
 
     const existing = gameMap.get(match.gameId) ?? {
       gameId: match.gameId,
-      gameName: gameNameMap.get(match.gameId) ?? 'Unknown',
+      gameName: gameNameMap.get(match.gameId) ?? 'Deleted game',
       wins: 0,
       losses: 0,
       gamesPlayed: 0,

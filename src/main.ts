@@ -5,6 +5,7 @@ import type { ParsedRoute, Route } from './router';
 export { showToast } from './toast';
 import { showToast } from './toast';
 import { IS_PREVIEW, storage } from './storage';
+import { getTheme, loadTheme, setTheme } from './theme';
 import { closeOverlays } from './dialog';
 import { connectTabs } from './tabs';
 import { escHtml } from './utils';
@@ -169,12 +170,8 @@ function renderAppShell(): void {
   });
 
   document.getElementById('theme-toggle')?.addEventListener('click', () => {
-    const html = document.documentElement;
-    const isDark = html.getAttribute('data-theme') === 'dark';
-    const next = isDark ? 'light' : 'dark';
-    html.setAttribute('data-theme', next);
-    storage.setItem('scorekeeper_theme', next);
-    showToast(`Switched to ${next} mode`, 'info');
+    setTheme(getTheme() === 'dark' ? 'light' : 'dark');
+    showToast(`Switched to ${getTheme()} mode`, 'info');
   });
 
   const savedCollapsed = storage.getItem('scorekeeper_sidebar_collapsed') === 'true';
@@ -192,9 +189,7 @@ function renderAppShell(): void {
 }
 
 async function init(): Promise<void> {
-  const savedTheme = storage.getItem('scorekeeper_theme') ?? 'dark';
-  document.documentElement.setAttribute('data-theme', savedTheme);
-
+  loadTheme();
   renderAppShell();
   initRouter();
   bindSync();
@@ -205,9 +200,8 @@ async function init(): Promise<void> {
   const linkedRoom = takeRoomLink('');
 
   // Demo data is only for a device that doesn't use a room, now or in a moment
-  if (!getRoomConfig() && !linkedRoom) {
-    await seedDemoData().catch(err => console.warn('[Demo] Seed failed (non-fatal):', err));
-  }
+  await seedDemoData(!!getRoomConfig() || !!linkedRoom)
+    .catch(err => console.warn('[Demo] Seed failed (non-fatal):', err));
 
   // Show what is on this device right away. Sync catches up in the background.
   let shown = window.location.hash;

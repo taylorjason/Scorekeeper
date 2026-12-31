@@ -71,21 +71,43 @@ export class RoundDisplay {
       else navigate('dashboard');
     });
 
+    this._fit();
+    void document.fonts?.ready.then(this._fit);
+    window.addEventListener('resize', this._fit);
     this._pollInterval = setInterval(this._refresh, 5000);
 
     window.addEventListener('scorekeeper:datachanged', this._refresh);
     window.addEventListener(REMOTE_UPDATED, this._refresh);
   }
 
+  /** Make the text as large as the screen allows, without breaking words. */
+  private _fit = (): void => {
+    const el = document.getElementById('rd-headline');
+    if (!el) return;
+    const maxHeight = window.innerHeight * 0.6;
+    let [low, high] = [24, 560];
+    while (high - low > 2) {
+      const size = (low + high) / 2;
+      el.style.fontSize = `${size}px`;
+      if (el.scrollWidth <= el.clientWidth && el.offsetHeight <= maxHeight) low = size;
+      else high = size;
+    }
+    el.style.fontSize = `${low}px`;
+  };
+
   private _patch(): void {
     const headlineEl = document.getElementById('rd-headline');
-    if (headlineEl) headlineEl.textContent = this._headline();
+    if (headlineEl && headlineEl.textContent !== this._headline()) {
+      headlineEl.textContent = this._headline();
+      this._fit();
+    }
     const updEl = document.getElementById('rd-updated');
     if (updEl) updEl.textContent = `Updated ${this.lastUpdated.toLocaleTimeString()}`;
   }
 
   teardown(): void {
     if (this._pollInterval) { clearInterval(this._pollInterval); this._pollInterval = null; }
+    window.removeEventListener('resize', this._fit);
     window.removeEventListener('scorekeeper:datachanged', this._refresh);
     window.removeEventListener(REMOTE_UPDATED, this._refresh);
   }

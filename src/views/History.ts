@@ -5,6 +5,7 @@ import {
 import { navigate } from '../router';
 import { showToast } from '../toast';
 import { escHtml, computeRoundDurations, formatDuration } from '../utils';
+import { PlayerOrderPicker } from '../player-order';
 import type { GameNight, Match, Player, Game, ScoreEntry } from '../types';
 
 interface NightWithMatches {
@@ -459,9 +460,20 @@ export class History {
           </div>
           <div class="flex gap-2" style="margin-top:1rem">
             <button type="button" class="btn btn-secondary flex-1 modal-close-btn">Cancel</button>
-            <button type="submit" class="btn btn-primary flex-1">Start Match</button>
+            <button type="submit" class="btn btn-primary flex-1">Next</button>
           </div>
         </form>
+        <div id="add-match-order" style="display:none">
+          <div class="configure-panel-header">
+            <span class="configure-panel-title">Player Order &amp; First Dealer</span>
+            <span class="configure-panel-hint">Tap 🃏 to set the first dealer</span>
+          </div>
+          <div id="add-match-order-list"></div>
+          <div class="flex gap-2" style="margin-top:1rem">
+            <button type="button" class="btn btn-secondary flex-1" id="add-match-back-btn">Back</button>
+            <button type="button" class="btn btn-primary flex-1" id="add-match-start-btn">Start Match</button>
+          </div>
+        </div>
       </div>
     `;
 
@@ -472,24 +484,47 @@ export class History {
       el.addEventListener('click', () => modal.remove());
     });
 
-    // Submit
     const form = modal.querySelector('#add-match-form') as HTMLFormElement;
-    form.addEventListener('submit', async (e) => {
+    const orderPanel = modal.querySelector('#add-match-order') as HTMLElement;
+    const orderList = modal.querySelector('#add-match-order-list') as HTMLElement;
+    const startBtn = modal.querySelector('#add-match-start-btn') as HTMLButtonElement;
+    let order: PlayerOrderPicker | null = null;
+
+    // Step 1: game + players
+    form.addEventListener('submit', (e) => {
       e.preventDefault();
-      const gameId = parseInt((form.querySelector('#add-match-game') as HTMLSelectElement).value, 10);
-      if (!gameId) return;
       const checked = Array.from(form.querySelectorAll<HTMLInputElement>('input[name="player"]:checked'));
       const playerIds = checked.map(cb => parseInt(cb.value, 10));
       if (playerIds.length === 0) {
         showToast('Select at least one player', 'error');
         return;
       }
+      // Coming back with the same players keeps the order already set
+      const samePlayers = order !== null
+        && order.playerIds.length === playerIds.length
+        && playerIds.every(id => order!.playerIds.includes(id));
+      if (!samePlayers) order = new PlayerOrderPicker(orderList, this.allPlayers, playerIds);
+      form.style.display = 'none';
+      orderPanel.style.display = 'block';
+    });
+
+    // Step 2: player order + first dealer
+    modal.querySelector('#add-match-back-btn')?.addEventListener('click', () => {
+      orderPanel.style.display = 'none';
+      form.style.display = '';
+    });
+
+    startBtn.addEventListener('click', async () => {
+      const gameId = parseInt((form.querySelector('#add-match-game') as HTMLSelectElement).value, 10);
+      if (!gameId || !order) return;
+      startBtn.disabled = true;
       try {
         const matchId = await createMatch({
           gameNightId: nightId,
           gameId,
-          playerIds,
+          playerIds: order.playerIds,
           status: 'active',
+          firstDealerIndex: order.firstDealerIndex,
           createdAt: Date.now(),
         });
         modal.remove();
@@ -497,6 +532,7 @@ export class History {
       } catch (err) {
         console.error(err);
         showToast('Failed to create match', 'error');
+        startBtn.disabled = false;
       }
     });
   }

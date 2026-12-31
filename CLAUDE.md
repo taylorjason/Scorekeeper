@@ -39,6 +39,7 @@ src/
 ├── demo.ts           # Seeds demo data on first run (skipped when Firebase active)
 ├── firebase-sync.ts  # Firestore real-time sync; hardcoded Firebase config
 ├── github.ts         # GitHub + Gitea REST API import/export
+├── player-order.ts   # Player order + first dealer picker (NewNight, History's Add Match)
 ├── round-comment.ts  # Claude-written snarky scoreboard comment after each round
 ├── stats.ts          # Win-rate, avg-score, trend calculations
 ├── toast.ts          # showToast(message, type) utility

@@ -2,6 +2,7 @@ import { getPlayers, getGames, createGameNight, createMatch } from '../db';
 import { navigate } from '../router';
 import { showToast } from '../toast';
 import { escHtml } from '../utils';
+import { PlayerOrderPicker } from '../player-order';
 import type { Player, Game } from '../types';
 
 interface MatchConfig {
@@ -15,8 +16,7 @@ interface MatchConfig {
 interface PendingMatch {
   gameId: number;
   gameName: string;
-  playerIds: number[];
-  firstDealerIndex: number;
+  order: PlayerOrderPicker;
 }
 
 export class NewNight {
@@ -172,39 +172,6 @@ export class NewNight {
     }).join('');
   }
 
-  private renderConfigurePlayerList(): string {
-    if (!this.pending) return '';
-    return this.pending.playerIds.map((pid, index) => {
-      const player = this.players.find(p => p.id === pid);
-      if (!player) return '';
-      const isDealer = index === this.pending!.firstDealerIndex;
-      const isFirst = index === 0;
-      const isLast = index === this.pending!.playerIds.length - 1;
-      return `
-        <div class="configure-player-row">
-          <div class="configure-player-info">
-            <span class="player-dot" style="background:${player.color}; flex-shrink:0"></span>
-            <span class="configure-player-name">${escHtml(player.displayName)}</span>
-          </div>
-          <div class="configure-player-actions">
-            <button type="button" class="btn btn-icon btn-sm configure-dealer-btn ${isDealer ? 'dealer-selected' : ''}"
-              data-index="${index}" aria-label="Set as first dealer" title="First dealer" aria-pressed="${isDealer}">
-              🃏
-            </button>
-            <button type="button" class="btn btn-icon btn-sm move-up-btn" data-index="${index}"
-              ${isFirst ? 'disabled' : ''} aria-label="Move up">
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="18 15 12 9 6 15"/></svg>
-            </button>
-            <button type="button" class="btn btn-icon btn-sm move-down-btn" data-index="${index}"
-              ${isLast ? 'disabled' : ''} aria-label="Move down">
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="6 9 12 15 18 9"/></svg>
-            </button>
-          </div>
-        </div>
-      `;
-    }).join('');
-  }
-
   afterRender(): void {
     document.getElementById('back-btn')?.addEventListener('click', () => navigate('dashboard'));
 
@@ -216,6 +183,9 @@ export class NewNight {
       e.preventDefault();
       this.handleSubmit();
     });
+
+    document.getElementById('confirm-add-btn')?.addEventListener('click', () => this.handleConfirmAdd());
+    document.getElementById('cancel-config-btn')?.addEventListener('click', () => this.hideConfigurePanel());
 
     this.bindRemoveButtons();
   }
@@ -230,65 +200,10 @@ export class NewNight {
     });
   }
 
-  private bindConfigurePanel(): void {
-    document.getElementById('confirm-add-btn')?.addEventListener('click', () => this.handleConfirmAdd());
-    document.getElementById('cancel-config-btn')?.addEventListener('click', () => this.hideConfigurePanel());
-
-    document.querySelectorAll('.configure-dealer-btn').forEach(btn => {
-      btn.addEventListener('click', (e) => {
-        const idx = parseInt((e.currentTarget as HTMLElement).dataset['index'] ?? '0', 10);
-        if (this.pending) {
-          this.pending.firstDealerIndex = idx;
-          this.refreshConfigurePanel();
-        }
-      });
-    });
-
-    document.querySelectorAll('.move-up-btn').forEach(btn => {
-      btn.addEventListener('click', (e) => {
-        const idx = parseInt((e.currentTarget as HTMLElement).dataset['index'] ?? '0', 10);
-        this.movePlayer(idx, -1);
-      });
-    });
-
-    document.querySelectorAll('.move-down-btn').forEach(btn => {
-      btn.addEventListener('click', (e) => {
-        const idx = parseInt((e.currentTarget as HTMLElement).dataset['index'] ?? '0', 10);
-        this.movePlayer(idx, 1);
-      });
-    });
-  }
-
-  private movePlayer(index: number, direction: -1 | 1): void {
-    if (!this.pending) return;
-    const ids = this.pending.playerIds;
-    const newIndex = index + direction;
-    if (newIndex < 0 || newIndex >= ids.length) return;
-
-    // Swap
-    [ids[index], ids[newIndex]] = [ids[newIndex], ids[index]];
-
-    // Keep dealer pointing to the same player after swap
-    if (this.pending.firstDealerIndex === index) {
-      this.pending.firstDealerIndex = newIndex;
-    } else if (this.pending.firstDealerIndex === newIndex) {
-      this.pending.firstDealerIndex = index;
-    }
-
-    this.refreshConfigurePanel();
-  }
-
-  private refreshConfigurePanel(): void {
-    const listEl = document.getElementById('configure-player-list');
-    if (listEl) listEl.innerHTML = this.renderConfigurePlayerList();
-    this.bindConfigurePanel();
-  }
-
   private showConfigurePanel(): void {
     document.getElementById('match-selector')!.style.display = 'none';
     const panel = document.getElementById('configure-panel')!;
     panel.style.display = 'block';
-    this.refreshConfigurePanel();
   }
 
   private hideConfigurePanel(): void {
@@ -317,23 +232,28 @@ export class NewNight {
     const game = this.games.find(g => g.id === gameId);
     if (!game) return;
 
-    this.pending = { gameId, gameName: game.name, playerIds, firstDealerIndex: 0 };
+    const listEl = document.getElementById('configure-player-list')!;
+    this.pending = {
+      gameId,
+      gameName: game.name,
+      order: new PlayerOrderPicker(listEl, this.players, playerIds),
+    };
     this.showConfigurePanel();
   }
 
   private handleConfirmAdd(): void {
     if (!this.pending) return;
 
-    const playerNames = this.pending.playerIds.map(pid =>
+    const playerNames = this.pending.order.playerIds.map(pid =>
       this.players.find(p => p.id === pid)?.displayName ?? `Player ${pid}`
     );
 
     this.matches.push({
       gameId: this.pending.gameId,
       gameName: this.pending.gameName,
-      playerIds: [...this.pending.playerIds],
+      playerIds: [...this.pending.order.playerIds],
       playerNames,
-      firstDealerIndex: this.pending.firstDealerIndex,
+      firstDealerIndex: this.pending.order.firstDealerIndex,
     });
 
     // Reset selector

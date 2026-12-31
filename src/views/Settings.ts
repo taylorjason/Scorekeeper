@@ -13,6 +13,7 @@ import {
 } from '../firebase-sync';
 import { SNARK_LEVELS, loadRoundCommentSettings, saveRoundCommentSettings } from '../round-comment';
 import { loadApiKey } from '../custom-stats';
+import { getVoices, speak, speechSupported } from '../speech';
 import { showToast } from '../toast';
 import { escHtml } from '../utils';
 import { PLAYER_COLORS } from '../constants';
@@ -549,7 +550,7 @@ export class Settings {
   }
 
   private renderCommentsSection(): string {
-    const { snark, adultsOnly } = loadRoundCommentSettings();
+    const { snark, adultsOnly, speakOnScoreboard, speakOnSave } = loadRoundCommentSettings();
     return `
       <section class="settings-section" aria-labelledby="comments-heading">
         <h2 class="settings-section-title" id="comments-heading">
@@ -583,7 +584,71 @@ export class Settings {
             <span class="form-hint" id="audience-hint">${this.audienceHint(adultsOnly)}</span>
           </div>
         </div>
+        ${speechSupported() ? `
+        <div class="card mt-4">
+          <div class="toggle-row" style="padding-top:0">
+            <div>
+              <div class="font-semibold">Read aloud on the scoreboard</div>
+              <div class="text-sm text-muted">When the scoreboard is open on this device, it speaks each new comment</div>
+            </div>
+            <label class="toggle" aria-label="Read aloud on the scoreboard">
+              <input type="checkbox" id="speak-scoreboard" ${speakOnScoreboard ? 'checked' : ''} role="switch" />
+              <span class="toggle-slider"></span>
+            </label>
+          </div>
+          <div class="toggle-row">
+            <div>
+              <div class="font-semibold">Read aloud when I save a round</div>
+              <div class="text-sm text-muted">For when this device is the only one at the table</div>
+            </div>
+            <label class="toggle" aria-label="Read aloud when I save a round">
+              <input type="checkbox" id="speak-save" ${speakOnSave ? 'checked' : ''} role="switch" />
+              <span class="toggle-slider"></span>
+            </label>
+          </div>
+          <div class="form-group" style="margin-bottom:0">
+            <label class="form-label" for="voice-select">Voice</label>
+            <div class="flex gap-2">
+              <select class="form-select flex-1" id="voice-select" style="min-width:0">${this.voiceOptions()}</select>
+              <button type="button" class="btn btn-secondary" id="voice-test">🔊 Test</button>
+            </div>
+            <span class="form-hint">No sound? Turn up the volume and check that the phone isn't on silent.</span>
+          </div>
+        </div>` : ''}
       </section>`;
+  }
+
+  private voiceOptions(): string {
+    const { voiceURI } = loadRoundCommentSettings();
+    return `<option value="">Device default</option>` + getVoices().map(v =>
+      `<option value="${escHtml(v.voiceURI)}" ${v.voiceURI === voiceURI ? 'selected' : ''}>${escHtml(v.name)} (${escHtml(v.lang)})</option>`
+    ).join('');
+  }
+
+  private bindSpeechSettings(): void {
+    const onScoreboard = document.getElementById('speak-scoreboard') as HTMLInputElement | null;
+    const onSave = document.getElementById('speak-save') as HTMLInputElement | null;
+    const select = document.getElementById('voice-select') as HTMLSelectElement | null;
+    if (!onScoreboard || !onSave || !select) return;
+
+    onScoreboard.addEventListener('change', () => {
+      saveRoundCommentSettings({ ...loadRoundCommentSettings(), speakOnScoreboard: onScoreboard.checked });
+    });
+    onSave.addEventListener('change', () => {
+      saveRoundCommentSettings({ ...loadRoundCommentSettings(), speakOnSave: onSave.checked });
+    });
+    select.addEventListener('change', () => {
+      saveRoundCommentSettings({ ...loadRoundCommentSettings(), voiceURI: select.value });
+    });
+    document.getElementById('voice-test')?.addEventListener('click', () => {
+      speak('Bold strategy, losing every single round. Let us see if it pays off.', select.value,
+        () => showToast('This device blocked the voice', 'error'));
+    });
+    // Browsers load voices late. Assigned, not added, so re-renders don't stack handlers.
+    speechSynthesis.onvoiceschanged = () => {
+      const el = document.getElementById('voice-select');
+      if (el) el.innerHTML = this.voiceOptions();
+    };
   }
 
   private audienceHint(adultsOnly: boolean): string {
@@ -593,6 +658,7 @@ export class Settings {
   }
 
   private bindCommentsSection(): void {
+    this.bindSpeechSettings();
     const range = document.getElementById('snark-level') as HTMLInputElement | null;
     range?.addEventListener('input', () => {
       const snark = Number(range.value);

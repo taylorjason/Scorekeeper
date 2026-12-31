@@ -7,7 +7,7 @@ import { escHtml } from '../utils';
 import {
   getTotalPhases, getPlayerCurrentPhase, applyFirstOutSelection, reorderPlayerRows, collectRoundEntries,
 } from '../round-entry';
-import { postRoundComment } from '../round-comment';
+import { postRoundComment, prepareRoundComment } from '../round-comment';
 import type { Match, Game, Player, ScoreEntry } from '../types';
 
 export class ScoreInput {
@@ -214,6 +214,7 @@ export class ScoreInput {
 
     const { entries, error } = collectRoundEntries(mode, this.players, this.entries, getTotalPhases(this.game.roundLabels));
     if (error) { showToast(error, mode === 'phase10' ? 'info' : 'error'); return; }
+    prepareRoundComment(); // must stay before the first await
 
     const now = Date.now();
     try {

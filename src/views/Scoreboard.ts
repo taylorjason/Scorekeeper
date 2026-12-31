@@ -2,7 +2,10 @@ import { getMatch, getGameNight, getScoreEntriesForMatch, db } from '../db';
 import { navigate } from '../router';
 import { getRoomConfig, initFirebaseSync } from '../firebase-sync';
 import { escHtml, formatDuration, computeRoundDurations } from '../utils';
-import { currentRoundComment } from '../round-comment';
+import {
+  currentRoundComment, loadRoundCommentSettings, saveRoundCommentSettings, ScoreboardSpeaker,
+} from '../round-comment';
+import { primeSpeech, speak, speechPrimed, speechSupported } from '../speech';
 import type { Match, Game, GameNight, Player, ScoreEntry } from '../types';
 
 interface PlayerScore {
@@ -25,10 +28,18 @@ export class Scoreboard {
 
   private _pollInterval: ReturnType<typeof setInterval> | null = null;
   private _dataChangedHandler: (() => void) | null = null;
+  private _speaker = new ScoreboardSpeaker(null);
+  // Any tap or key press on the page is enough for the browser to allow sound
+  private _unlockSound = (): void => {
+    if (speechPrimed() || !loadRoundCommentSettings().speakOnScoreboard) return;
+    primeSpeech();
+    this._syncSound();
+  };
 
   async load(matchId: number): Promise<void> {
     this.matchId = matchId;
     await this._fetchData();
+    this._speaker = new ScoreboardSpeaker(this.match);
   }
 
   private async _fetchData(): Promise<void> {
@@ -345,11 +356,14 @@ export class Scoreboard {
           </div>
           ${roundBannerText ? `<div class="sb-header-center"><div class="sb-round-inline" id="sb-round-banner">${escHtml(roundBannerText)}</div></div>` : ''}
           <div class="sb-header-right">
+            ${speechSupported() ? '<button class="sb-view-btn" id="sb-sound"></button>' : ''}
             ${viewToggle}
             ${statusBadge}
             <button class="sb-close" id="sb-close" aria-label="Close scoreboard">✕</button>
           </div>
         </div>
+
+        <button class="sb-sound-prompt" id="sb-sound-prompt" hidden>🔊 Click to hear the round comments</button>
 
         <div class="sb-comment" id="sb-comment" aria-live="polite">${escHtml(currentRoundComment(this.match, this.entries))}</div>
 
@@ -376,6 +390,14 @@ export class Scoreboard {
       if (this._view !== 'table') { this._view = 'table'; this._patch(); }
     });
 
+    document.addEventListener('click', this._unlockSound);
+    document.addEventListener('keydown', this._unlockSound);
+    document.getElementById('sb-sound-prompt')?.addEventListener('click', () => this._setSound(true));
+    document.getElementById('sb-sound')?.addEventListener('click', () => {
+      this._setSound(!loadRoundCommentSettings().speakOnScoreboard);
+    });
+    this._syncSound();
+
     this._pollInterval = setInterval(() => {
       this._fetchData()
         .then(() => this._patch())
@@ -395,7 +417,36 @@ export class Scoreboard {
     }
   }
 
+  private _setSound(on: boolean): void {
+    saveRoundCommentSettings({ ...loadRoundCommentSettings(), speakOnScoreboard: on });
+    if (on) {
+      primeSpeech();
+      speak('Sound on.', loadRoundCommentSettings().voiceURI, () => this._syncSound());
+    } else {
+      speechSynthesis.cancel();
+    }
+    this._syncSound();
+  }
+
+  /** Show whether sound is on, and ask for a click when the browser still needs one. */
+  private _syncSound(): void {
+    if (!speechSupported()) return;
+    const on = loadRoundCommentSettings().speakOnScoreboard;
+    const btn = document.getElementById('sb-sound');
+    if (btn) {
+      const label = on ? 'Mute round comments' : 'Read round comments aloud';
+      btn.textContent = on ? '🔊' : '🔇';
+      btn.title = label;
+      btn.setAttribute('aria-label', label);
+    }
+    const prompt = document.getElementById('sb-sound-prompt');
+    if (prompt) prompt.hidden = !on || speechPrimed() || this.match?.status === 'completed';
+  }
+
   private _patch(): void {
+    this._speaker.update(this.match, this.entries, () => this._syncSound());
+    this._syncSound();
+
     const playersEl = document.getElementById('sb-players');
     if (playersEl) {
       const scroller = document.querySelector('.main-content') as HTMLElement | null;
@@ -435,6 +486,8 @@ export class Scoreboard {
   }
 
   teardown(): void {
+    document.removeEventListener('click', this._unlockSound);
+    document.removeEventListener('keydown', this._unlockSound);
     if (this._pollInterval) { clearInterval(this._pollInterval); this._pollInterval = null; }
     if (this._dataChangedHandler) {
       window.removeEventListener('scorekeeper:datachanged', this._dataChangedHandler);

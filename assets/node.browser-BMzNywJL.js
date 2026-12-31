@@ -1,0 +1,1 @@
+import{r}from"./sdk-C5emnTlt.js";var t=function(t){return new Proxy({},{get(n,e){if(typeof e!=`symbol`)throw new r(`\`${t}.${e}\` is not available in this environment; it needs a Node.js-compatible runtime`)}})}(`path`);export{t as path};

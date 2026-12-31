@@ -3011,3 +3011,19 @@ button, input, select, textarea {
   font-weight: 700;
   pointer-events: none;
 }
+
+/* ─── Sync status and questions ────────────────────────────────────────────── */
+.sync-warning {
+  border: 1px solid var(--warning, #f59e0b);
+  border-radius: 999px;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  font-size: 0.75rem;
+  font-weight: 600;
+  padding: 0.3rem 0.7rem;
+  margin-right: 0.5rem;
+  cursor: pointer;
+}
+.modal:focus { outline: none; }
+.modal-choices { display: flex; flex-direction: column; gap: 0.6rem; }

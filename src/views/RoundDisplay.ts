@@ -1,6 +1,6 @@
 import { getMatch, getScoreEntriesForMatch, db } from '../db';
 import { navigate } from '../router';
-import { getRoomConfig, initFirebaseSync } from '../firebase-sync';
+import { REMOTE_UPDATED } from '../firebase-sync';
 import { escHtml } from '../utils';
 import type { Match, Game } from '../types';
 
@@ -12,6 +12,9 @@ export class RoundDisplay {
   private lastUpdated = new Date();
 
   private _pollInterval: ReturnType<typeof setInterval> | null = null;
+  private _refresh = (): void => {
+    this._fetchData().then(() => this._patch()).catch(() => {/* non-fatal */});
+  };
 
   async load(matchId: number): Promise<void> {
     this.matchId = matchId;
@@ -81,16 +84,10 @@ export class RoundDisplay {
       else navigate('dashboard');
     });
 
-    this._pollInterval = setInterval(() => {
-      this._fetchData().then(() => this._patch()).catch(() => {});
-    }, 5000);
+    this._pollInterval = setInterval(this._refresh, 5000);
 
-    const roomConfig = getRoomConfig();
-    if (roomConfig) {
-      initFirebaseSync(roomConfig, () => {
-        this._fetchData().then(() => this._patch()).catch(() => {});
-      }).catch(() => {});
-    }
+    window.addEventListener('scorekeeper:datachanged', this._refresh);
+    window.addEventListener(REMOTE_UPDATED, this._refresh);
   }
 
   private _patch(): void {
@@ -103,5 +100,7 @@ export class RoundDisplay {
 
   teardown(): void {
     if (this._pollInterval) { clearInterval(this._pollInterval); this._pollInterval = null; }
+    window.removeEventListener('scorekeeper:datachanged', this._refresh);
+    window.removeEventListener(REMOTE_UPDATED, this._refresh);
   }
 }

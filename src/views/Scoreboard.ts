@@ -1,6 +1,6 @@
 import { getMatch, getGameNight, getScoreEntriesForMatch, db } from '../db';
 import { navigate } from '../router';
-import { getRoomConfig, initFirebaseSync } from '../firebase-sync';
+import { notSyncedReason, REMOTE_UPDATED, SYNC_STATUS } from '../firebase-sync';
 import { escHtml, safeColor, formatDuration, computeRoundDurations } from '../utils';
 import {
   currentRoundComment, loadRoundCommentSettings, saveRoundCommentSettings, ScoreboardSpeaker,
@@ -13,6 +13,8 @@ interface PlayerScore {
   total: number;
   phase?: number;
 }
+
+const REFRESH_ON = ['scorekeeper:datachanged', REMOTE_UPDATED, SYNC_STATUS];
 
 export class Scoreboard {
   private matchId = 0;
@@ -263,6 +265,12 @@ export class Scoreboard {
     }).join('');
   }
 
+  private _footerText(): string {
+    const notSynced = notSyncedReason();
+    return `Updated ${this.lastUpdated.toLocaleTimeString()} · ${formatDuration(this._totalDuration())} total`
+      + (notSynced ? ` · ⚠️ Not synced: ${notSynced}` : '');
+  }
+
   private _totalDuration(): number {
     const start = this.match?.createdAt ?? Date.now();
     if (this.match?.status === 'completed' && this.entries.length > 0) {
@@ -372,7 +380,7 @@ export class Scoreboard {
         </div>
 
         <div class="sb-footer" id="sb-footer">
-          Updated ${this.lastUpdated.toLocaleTimeString()} · ${formatDuration(this._totalDuration())} total
+          ${escHtml(this._footerText())}
         </div>
       </div>`;
   }
@@ -407,14 +415,7 @@ export class Scoreboard {
     this._dataChangedHandler = () => {
       this._fetchData().then(() => this._patch()).catch(() => {/* non-fatal */});
     };
-    window.addEventListener('scorekeeper:datachanged', this._dataChangedHandler);
-
-    const roomConfig = getRoomConfig();
-    if (roomConfig) {
-      initFirebaseSync(roomConfig, () => {
-        this._fetchData().then(() => this._patch()).catch(() => {/* non-fatal */});
-      }).catch(() => {/* non-fatal */});
-    }
+    for (const e of REFRESH_ON) window.addEventListener(e, this._dataChangedHandler);
   }
 
   private _setSound(on: boolean): void {
@@ -482,7 +483,7 @@ export class Scoreboard {
     if (commentEl && commentEl.textContent !== comment) commentEl.textContent = comment;
 
     const footer = document.getElementById('sb-footer');
-    if (footer) footer.textContent = `Updated ${this.lastUpdated.toLocaleTimeString()} · ${formatDuration(this._totalDuration())} total`;
+    if (footer) footer.textContent = this._footerText();
   }
 
   teardown(): void {
@@ -490,7 +491,7 @@ export class Scoreboard {
     document.removeEventListener('keydown', this._unlockSound);
     if (this._pollInterval) { clearInterval(this._pollInterval); this._pollInterval = null; }
     if (this._dataChangedHandler) {
-      window.removeEventListener('scorekeeper:datachanged', this._dataChangedHandler);
+      for (const e of REFRESH_ON) window.removeEventListener(e, this._dataChangedHandler);
       this._dataChangedHandler = null;
     }
   }

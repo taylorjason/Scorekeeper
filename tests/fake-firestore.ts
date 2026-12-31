@@ -57,7 +57,7 @@ export class FakeFirestore {
       getFirestore: () => ({}),
       initializeFirestore: () => ({}),
       doc: (_db: unknown, ...parts: string[]): Ref => ({ path: parts.join('/') }),
-      getDoc: async (ref: Ref) => { this.requireOnline(); return this.snap(ref.path); },
+      getDocFromServer: async (ref: Ref) => { this.requireOnline(); return this.snap(ref.path); },
       setDoc: async (ref: Ref, data: Doc) => { this.requireOnline(); this.put(ref.path, data); },
       onSnapshot: (ref: Ref, cb: (s: Snap) => void) => {
         const set = this.listeners.get(ref.path) ?? new Set();

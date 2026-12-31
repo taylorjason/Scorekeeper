@@ -1,6 +1,7 @@
 import Dexie, { type Table } from 'dexie';
 import { scopedName } from './storage';
 import { validateAppData } from './validate';
+import { changes, TABLES, type Records } from './merge';
 import type { Player, Game, GameNight, Match, ScoreEntry, StatSnapshot, AppData, RoundComment } from './types';
 
 export class ScorekeeperDB extends Dexie {
@@ -173,6 +174,11 @@ export async function getScoreEntriesForMatch(matchId: number): Promise<ScoreEnt
   return db.scoreEntries.where('matchId').equals(matchId).sortBy('createdAt');
 }
 
+export async function updateScoreEntry(id: number, changes: Partial<ScoreEntry>): Promise<void> {
+  await db.scoreEntries.update(id, changes);
+  notifyChange();
+}
+
 export async function deleteLastScoreEntry(matchId: number): Promise<boolean> {
   const entries = await db.scoreEntries
     .where('matchId')
@@ -332,26 +338,27 @@ export async function exportAll(): Promise<AppData> {
 }
 
 /** Replace all data. Throws InvalidDataError, before anything is cleared, if `input` is not a valid export. */
-export async function importAll(input: unknown, skipEvent = false): Promise<void> {
+export async function importAll(input: unknown): Promise<void> {
   const data = validateAppData(input);
-  await db.transaction('rw', [
-    db.players,
-    db.games,
-    db.gameNights,
-    db.matches,
-    db.scoreEntries,
-  ], async () => {
-    await db.players.clear();
-    await db.games.clear();
-    await db.gameNights.clear();
-    await db.matches.clear();
-    await db.scoreEntries.clear();
+  await rewriteAll(() => data);
+  notifyChange();
+}
 
-    await db.players.bulkAdd(data.players);
-    await db.games.bulkAdd(data.games);
-    await db.gameNights.bulkAdd(data.gameNights);
-    await db.matches.bulkAdd(data.matches);
-    await db.scoreEntries.bulkAdd(data.scoreEntries);
+/** Read everything, let `change` decide what it should be, and write only the
+ *  records that differ, all in one transaction. Return null to change nothing.
+ *  Does not announce the change. */
+export async function rewriteAll(change: (current: Records) => Records | null): Promise<void> {
+  const tables = TABLES.map(t => db[t] as Table<never, number>);
+  await db.transaction('rw', tables, async () => {
+    const current = Object.fromEntries(await Promise.all(
+      TABLES.map(async (t, i) => [t, await tables[i].toArray()] as const),
+    )) as unknown as Records;
+    const next = change(current);
+    if (!next) return;
+    const diff = changes(current, next);
+    for (const [i, t] of TABLES.entries()) {
+      await tables[i].bulkDelete(diff[t].remove);
+      await tables[i].bulkPut(diff[t].put as never[]);
+    }
   });
-  if (!skipEvent) notifyChange();
 }

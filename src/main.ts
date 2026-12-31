@@ -7,8 +7,10 @@ import { showToast } from './toast';
 import { IS_PREVIEW, storage } from './storage';
 import { escHtml } from './utils';
 import {
-  getRoomConfig, saveRoomConfig, parseRoomFromHash, initFirebaseSync,
+  getRoomConfig, getSyncStatus, leaveRoom, notSyncedReason, parseRoomFromHash, resolveConflicts, startRoomSync,
+  REMOTE_UPDATED, SYNC_STATUS, type RemoteUpdate,
 } from './firebase-sync';
+import { askSide, askToJoinRoom } from './room-join';
 
 let _viewTeardown: (() => void) | null = null;
 
@@ -74,6 +76,7 @@ async function loadView(parsed: ParsedRoute): Promise<void> {
       await view.load();
       container.innerHTML = view.render();
       view.afterRender();
+      _viewTeardown = () => view.teardown();
       break;
     }
     case 'scoreboard': {
@@ -130,6 +133,7 @@ function renderAppShell(): void {
     <header class="app-header">
       <span class="app-logo" aria-hidden="true">🎲</span>
       <h1 class="app-title">Scorekeeper</h1>
+      <button class="sync-warning" id="sync-warning" hidden>⚠️ Not synced</button>
       <button class="btn-icon theme-toggle" id="theme-toggle" aria-label="Toggle theme">
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
           <circle cx="12" cy="12" r="5"/>
@@ -231,43 +235,108 @@ async function init(): Promise<void> {
   const savedTheme = storage.getItem('scorekeeper_theme') ?? 'dark';
   document.documentElement.setAttribute('data-theme', savedTheme);
 
-  // Check for room join link in URL hash — auto-import the config
-  const hashRoom = parseRoomFromHash();
-  if (hashRoom) {
-    if (!IS_PREVIEW) saveRoomConfig(hashRoom);
-    window.history.replaceState(null, '', window.location.pathname + window.location.search);
-    showToast(IS_PREVIEW ? 'Room sync is off in preview builds' : 'Room config imported — connecting…', 'info');
-  }
-
-  // Render the shell immediately so the user never stares at a spinner
   renderAppShell();
   initRouter();
-  onRouteChange(loadView);
+  bindSync();
 
-  // Start Firebase real-time sync if a room is configured.
-  // Await it so the initial view renders with remote data, not stale local data.
-  // This also prevents the demo-seed race: if Firebase populates the DB first,
-  // seedDemoData will correctly find players > 0 and skip.
-  const roomConfig = getRoomConfig();
-  if (roomConfig) {
-    const onRemoteUpdate = () => {
-      const current = getCurrentRoute();
-      if (current.route === 'match') {
-        showToast('Scores updated by another device', 'info');
-      } else {
-        loadView(current).catch(() => {/* non-fatal */});
-      }
-    };
-    const result = await initFirebaseSync(roomConfig, onRemoteUpdate);
-    if (!result.ok) console.warn('[Firebase] Sync init failed:', result.message);
-  } else {
-    // Only seed demo data when there is no live sync configured.
-    // If Firebase is active, seeding would race with the initial pull and
-    // could push demo players/games into the shared room.
-    seedDemoData().catch(err => console.warn('[Demo] Seed failed (non-fatal):', err));
+  // A room link only asks a question. Take it out of the address first, so a
+  // reload or the back button doesn't ask again.
+  const linkedRoom = takeRoomLink('');
+
+  // Demo data is only for a device that doesn't use a room, now or in a moment
+  if (!getRoomConfig() && !linkedRoom) {
+    await seedDemoData().catch(err => console.warn('[Demo] Seed failed (non-fatal):', err));
   }
 
+  // Show what is on this device right away. Sync catches up in the background.
+  let shown = window.location.hash;
+  onRouteChange(async parsed => {
+    const room = takeRoomLink(shown);
+    if (room) return joinFromLink(room); // opened while the app was running: keep the screen
+    shown = window.location.hash;
+    await loadView(parsed);
+  });
   await loadView(getCurrentRoute());
+
+  // Older versions saved a room before the first connection worked. Nothing
+  // was exchanged with it yet, so ask like for a new room.
+  const saved = getRoomConfig();
+  const unconfirmed = saved && !saved.lastSync ? saved.roomId : null;
+  if (unconfirmed) leaveRoom();
+  else startRoomSync();
+  const join = linkedRoom ?? unconfirmed;
+  if (join) await joinFromLink(join);
+}
+
+/** The room ID from a #room= link, if there is one. Restores `hash` in the address. */
+function takeRoomLink(hash: string): string | null {
+  const room = parseRoomFromHash();
+  if (!room) return null;
+  window.history.replaceState(null, '', window.location.pathname + window.location.search + hash);
+  if (IS_PREVIEW) {
+    showToast('Room sync is off in preview builds', 'info');
+    return null;
+  }
+  return room.roomId;
+}
+
+async function joinFromLink(roomId: string): Promise<void> {
+  if (await askToJoinRoom(roomId)) {
+    window.history.replaceState(null, '', '#/dashboard');
+    await loadView(getCurrentRoute());
+  }
+}
+
+/** main.ts owns the room connection; views only react to its events. */
+function bindSync(): void {
+  window.addEventListener(REMOTE_UPDATED, e => {
+    const { movedMatches } = (e as CustomEvent<RemoteUpdate>).detail;
+    const current = getCurrentRoute();
+    const moved = movedMatches.get(Number(current.params['id']));
+    if (moved !== undefined) {
+      window.history.replaceState(null, '', `#/${current.route}/${moved}`);
+      void loadView(getCurrentRoute());
+      return;
+    }
+    switch (current.route) {
+      case 'match':
+        showToast('Scores updated by another device', 'info');
+        break;
+      case 'scoreboard':
+      case 'round-display': // refresh themselves
+      case 'score-input':
+      case 'new-night':
+      case 'settings': // may hold something being typed
+        break;
+      default:
+        void loadView(current);
+    }
+  });
+
+  let asking = false;
+  const showStatus = async (): Promise<void> => {
+    const reason = notSyncedReason();
+    const pill = document.getElementById('sync-warning');
+    if (pill) {
+      pill.hidden = !reason;
+      pill.title = reason ?? '';
+    }
+    const status = getSyncStatus();
+    const onDisplay = ['scoreboard', 'round-display'].includes(getCurrentRoute().route);
+    if (status.state !== 'conflict' || asking || onDisplay || document.hidden) return;
+    asking = true;
+    try {
+      const side = await askSide(status.conflicts);
+      if (side) await resolveConflicts(side);
+    } finally {
+      asking = false;
+    }
+  };
+  window.addEventListener(SYNC_STATUS, () => void showStatus());
+  document.getElementById('sync-warning')?.addEventListener('click', () => {
+    if (getSyncStatus().state === 'conflict') void showStatus();
+    else showToast(`Not synced. ${notSyncedReason() ?? ''}`, 'error');
+  });
 }
 
 init().catch(err => {

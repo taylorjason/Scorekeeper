@@ -1,6 +1,6 @@
 import {
   getMatch, getGameNight, getMatchesForNight, updateMatch,
-  addScoreEntry, getScoreEntriesForMatch, deleteLastScoreEntry, db
+  addScoreEntry, updateScoreEntry, getScoreEntriesForMatch, deleteLastScoreEntry, db
 } from '../db';
 import { navigate } from '../router';
 import { showToast } from '../toast';
@@ -870,7 +870,7 @@ export class ActiveMatch {
       if (isNaN(newValue)) { showToast('Invalid score', 'error'); return; }
       prepareRoundComment(); // must stay before the first await
       try {
-        await db.scoreEntries.update(entryId, { value: newValue });
+        await updateScoreEntry(entryId, { value: newValue });
         close();
         showToast('Score updated', 'success');
         await this.load(this.matchId);

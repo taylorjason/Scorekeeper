@@ -1,4 +1,34 @@
 import { db, createPlayer, createGame, createGameNight, createMatch, addScoreEntry } from './db';
+import type { Records } from './merge';
+
+const DEMO_NIGHTS = new Map([
+  ['Friday Night Games', 'Great session! Close games all night.'],
+  ['Game Night Extravaganza', 'Dave finally won something!'],
+]);
+const DEMO_PLAYERS = new Set(['Alice #ef4444', 'Bob #3b82f6', 'Carol #10b981', 'Dave #f59e0b']);
+const DEMO_GAMES = new Set([
+  'Catan: First to 10 victory points wins',
+  'Scrabble: Highest total word score wins',
+  'Poker: Chip count at end of session',
+]);
+
+/** The data without the untouched demo records, so they never reach a room.
+ *  Demo players and games stay if a real match uses them. */
+export function stripDemoData({ players, games, gameNights, matches, scoreEntries }: Records): Records {
+  const demoNights = new Set(gameNights.filter(n => DEMO_NIGHTS.get(n.title) === n.notes && n.notes !== undefined).map(n => n.id));
+  if (demoNights.size === 0) return { players, games, gameNights, matches, scoreEntries };
+  const keptMatches = matches.filter(m => !demoNights.has(m.gameNightId));
+  const kept = new Set(keptMatches.map(m => m.id));
+  const usedPlayers = new Set(keptMatches.flatMap(m => m.playerIds));
+  const usedGames = new Set(keptMatches.map(m => m.gameId));
+  return {
+    players: players.filter(p => usedPlayers.has(p.id!) || !DEMO_PLAYERS.has(`${p.displayName} ${p.color}`)),
+    games: games.filter(g => usedGames.has(g.id!) || !DEMO_GAMES.has(`${g.name}: ${g.rules}`)),
+    gameNights: gameNights.filter(n => !demoNights.has(n.id)),
+    matches: keptMatches,
+    scoreEntries: scoreEntries.filter(e => kept.has(e.matchId)),
+  };
+}
 
 export async function seedDemoData(): Promise<void> {
   const existingPlayers = await db.players.count();

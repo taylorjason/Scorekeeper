@@ -1,5 +1,6 @@
 import type { SyncConfig } from './types';
 import { validateAppData } from './validate';
+import { saveBackup } from './sync-store';
 import { exportAll, importAll } from './db';
 import { storage } from './storage';
 
@@ -177,6 +178,7 @@ export async function syncFromGitHub(
       if (!proceed) return { ok: false, message: 'Sync cancelled' };
     }
 
+    await saveBackup(`Before restoring from ${providerLabel(config)}`, localData);
     await importAll(remoteData);
     saveSyncConfig({ ...config, lastSync: Date.now() });
     return { ok: true, message: `Synced from ${providerLabel(config)} successfully` };

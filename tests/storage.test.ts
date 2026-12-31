@@ -31,8 +31,11 @@ describe('preview builds', () => {
   });
 
   it('never connect to a room', async () => {
+    localStorage.setItem('scorekeeper_firebase_room', '{"roomId":"live-room"}');
     const preview = await load(true);
-    expect((await preview.initFirebaseSync({ roomId: 'live-room' }, () => {})).ok).toBe(false);
+    preview.saveRoomConfig({ roomId: 'live-room', lastSync: 1 });
+    preview.startRoomSync();
+    expect(preview.isFirebaseSyncActive()).toBe(false);
   });
 
   it('leave the names used by the live app unchanged', async () => {

@@ -1,5 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { appData } from './fixtures';
+import Dexie from 'dexie';
+import { IDBFactory } from 'fake-indexeddb';
+import { appData, match, records, rounds } from './fixtures';
 import { FakeFirestore } from './fake-firestore';
 import type { AppData } from '../src/types';
 
@@ -7,68 +9,294 @@ const ROOM = 'rooms/test-room';
 let server: FakeFirestore;
 
 /** Write to the room the way another device running an older version does. */
-function otherDeviceWrites(data: AppData): void {
-  server.put(ROOM, { appData: data, updatedAt: Date.now(), updatedByDevice: 'other-device' });
+function oldDeviceWrites(data: AppData): void {
+  server.put(ROOM, { appData: data, updatedAt: Date.now() + server.writes, updatedByDevice: 'old-device' });
 }
 
-const roomData = () => (server.docs.get(ROOM) as { appData: AppData }).appData;
-const settle = () => new Promise(r => setTimeout(r, 30));
-const newScore = { matchId: 1, playerId: 1, roundNumber: 3, value: 42, createdAt: 99 };
+type RoomFile = { appData: AppData; rev?: number };
+const room = () => server.docs.get(ROOM) as RoomFile;
+const roomScores = () => room().appData.scoreEntries.map(e => e.value);
+const newScore = { matchId: 1, playerId: 1, roundNumber: 3, value: 42, createdAt: Date.now() };
+
+/** A device with its own database and its own copy of the app. */
+async function device(browser = new IDBFactory()) {
+  vi.resetModules();
+  Dexie.dependencies.indexedDB = browser;
+  const sync = await import('../src/firebase-sync');
+  const db = await import('../src/db');
+  const store = await import('../src/sync-store');
+  return {
+    ...sync, ...db, ...store, browser,
+    scores: async (matchId = 1) => (await db.getScoreEntriesForMatch(matchId)).map(e => e.value),
+    /** Launch the app with this room already set up. */
+    launch: async (state: string = 'synced') => {
+      if (!sync.getRoomConfig()) sync.saveRoomConfig({ roomId: 'test-room', lastSync: 1 });
+      sync.startRoomSync();
+      await vi.waitFor(() => expect(sync.getSyncStatus().state).toBe(state));
+    },
+  };
+}
 
 beforeEach(() => {
   server = new FakeFirestore();
   server.install();
+  vi.spyOn(console, 'warn').mockImplementation(() => {});
 });
 
 describe('room sync', () => {
-  it('loads the room and follows changes made on another device', async () => {
-    otherDeviceWrites(appData());
-    const { initFirebaseSync } = await import('../src/firebase-sync');
-    const { getPlayers } = await import('../src/db');
-    expect((await initFirebaseSync({ roomId: 'test-room' }, () => {})).ok).toBe(true);
-    expect(await getPlayers()).toHaveLength(2);
+  it('loads the room and follows changes made by an old version of the app', async () => {
+    oldDeviceWrites(appData());
+    const a = await device();
+    await a.launch();
+    expect(await a.getPlayers()).toHaveLength(2);
 
     const next = appData();
     next.players.push({ ...next.players[0], id: 3, displayName: 'Cat' });
-    otherDeviceWrites(next);
-    await vi.waitFor(async () => expect(await getPlayers()).toHaveLength(3));
+    oldDeviceWrites(next);
+    await vi.waitFor(async () => expect(await a.getPlayers()).toHaveLength(3));
   });
 
-  it('sends a local change to the room', async () => {
-    otherDeviceWrites(appData());
-    const { initFirebaseSync, pushNow } = await import('../src/firebase-sync');
-    const { addScoreEntry } = await import('../src/db');
-    await initFirebaseSync({ roomId: 'test-room' }, () => {});
-    await settle();
-    await addScoreEntry(newScore);
-    await pushNow();
-    expect(roomData().scoreEntries.slice(-1)[0].value).toBe(42);
+  it('sends a local change, in a form old versions can still read', async () => {
+    oldDeviceWrites(appData());
+    const a = await device();
+    await a.launch();
+    await a.addScoreEntry(newScore);
+    await vi.waitFor(() => expect(roomScores()).toContain(42));
+    expect(Object.keys(room())).toEqual(expect.arrayContaining(['appData', 'updatedAt', 'updatedByDevice']));
+    expect(Object.keys(room().appData).sort()).toEqual(
+      ['exportedAt', 'gameNights', 'games', 'matches', 'players', 'scoreEntries', 'version']);
   });
 
-  it.fails('keeps scores saved while offline', async () => {
-    otherDeviceWrites(appData());
-    const { initFirebaseSync, teardownFirebaseSync } = await import('../src/firebase-sync');
-    const { addScoreEntry, getScoreEntriesForMatch } = await import('../src/db');
-    await initFirebaseSync({ roomId: 'test-room' }, () => {});
-    await settle();
-    teardownFirebaseSync();
-    await addScoreEntry(newScore);
-    await initFirebaseSync({ roomId: 'test-room' }, () => {});
-    await settle();
-    expect((await getScoreEntriesForMatch(1)).map(e => e.value)).toContain(42);
+  it('syncs an edited score', async () => {
+    oldDeviceWrites(appData());
+    const a = await device();
+    await a.launch();
+    await a.updateScoreEntry(1, { value: 77 });
+    await vi.waitFor(() => expect(roomScores()).toContain(77));
   });
 
-  it.fails('keeps a score saved just before another device\'s update arrives', async () => {
-    otherDeviceWrites(appData());
-    const { initFirebaseSync } = await import('../src/firebase-sync');
-    const { addScoreEntry, getScoreEntriesForMatch } = await import('../src/db');
-    await initFirebaseSync({ roomId: 'test-room' }, () => {});
-    await settle();
-    await addScoreEntry(newScore);
+  it('keeps scores saved while offline, also after a restart', async () => {
+    oldDeviceWrites(appData());
+    const before = await device();
+    await before.launch();
+    before.stopRoomSync();
+
+    server.setOnline(false);
+    const offline = await device(before.browser);
+    await offline.launch('unsynced');
+    expect(offline.notSyncedReason()).toMatch(/offline/);
+    await offline.addScoreEntry(newScore);
+    offline.stopRoomSync();
+
+    server.setOnline(true);
     const next = appData();
     next.gameNights[0].notes = 'edited elsewhere';
-    otherDeviceWrites(next);
-    await settle();
-    expect((await getScoreEntriesForMatch(1)).map(e => e.value)).toContain(42);
+    oldDeviceWrites(next);
+    const after = await device(before.browser);
+    await after.launch();
+    expect(await after.scores()).toContain(42);
+    expect(roomScores()).toContain(42);
+    expect(room().appData.gameNights[0].notes).toBe('edited elsewhere');
+  });
+
+  it('connects by itself once the network is back', async () => {
+    oldDeviceWrites(appData());
+    server.setOnline(false);
+    const a = await device();
+    await a.launch('unsynced');
+    server.setOnline(true);
+    window.dispatchEvent(new Event('online'));
+    await vi.waitFor(() => expect(a.getSyncStatus().state).toBe('synced'));
+    expect(await a.getPlayers()).toHaveLength(2);
+  });
+
+  it('keeps a score saved just before another device\'s update arrives', async () => {
+    oldDeviceWrites(appData());
+    const a = await device();
+    await a.launch();
+    await a.addScoreEntry(newScore);
+    const next = appData();
+    next.gameNights[0].notes = 'edited elsewhere';
+    oldDeviceWrites(next);
+    await vi.waitFor(() => expect(roomScores()).toContain(42));
+    expect(room().appData.gameNights[0].notes).toBe('edited elsewhere');
+    expect(await a.scores()).toContain(42);
+  });
+
+  it('merges a change that lands between reading and writing the room', async () => {
+    oldDeviceWrites(appData());
+    const a = await device();
+    await a.launch();
+    server.duringTransaction = () => {
+      const next = appData();
+      next.gameNights[0].notes = 'at the same moment';
+      oldDeviceWrites(next);
+    };
+    await a.addScoreEntry(newScore);
+    await vi.waitFor(() => expect(roomScores()).toContain(42));
+    expect(room().appData.gameNights[0].notes).toBe('at the same moment');
+  });
+
+  it('keeps scores and says so when the room is full', async () => {
+    const big = appData({ scoreEntries: rounds(1, [1, 2], Array.from({ length: 4700 }, () => [1, 2])) });
+    oldDeviceWrites(big);
+    const a = await device();
+    await a.launch();
+    await a.importAll({ ...big, scoreEntries: rounds(1, [1, 2], Array.from({ length: 6500 }, () => [1, 2])) });
+    await vi.waitFor(() => expect(a.getSyncStatus().state).toBe('unsynced'), 5000);
+    expect(a.notSyncedReason()).toMatch(/room is full/);
+    a.stopRoomSync();
+    const later = await device(a.browser);
+    await later.launch('unsynced');
+    expect(await later.db.scoreEntries.count()).toBe(13_000);
+  }, 20_000);
+
+  it('keeps unsynced rounds on the first launch after updating the app', async () => {
+    const lastSync = Date.now() - 60_000;
+    const a = await device(); // no base copy yet, like after an update
+    await a.importAll(appData({ scoreEntries: [...appData().scoreEntries, { ...newScore, id: 5 }] }));
+    const next = appData();
+    next.scoreEntries.push({ ...newScore, id: 5, playerId: 2, roundNumber: 4, value: 24, createdAt: 5 });
+    oldDeviceWrites(next);
+    a.saveRoomConfig({ roomId: 'test-room', lastSync });
+    await a.launch();
+    expect((await a.scores()).sort()).toEqual([10, 24, 3, 42, 5, 8].sort());
+    expect((await a.listBackups())[0].reason).toMatch(/after an update/);
+  });
+
+  it('two devices that were both offline keep both sets of scores', async () => {
+    oldDeviceWrites(appData({ matches: [match(1), match(2)] }));
+    const a = await device();
+    await a.launch();
+    const b = await device();
+    await b.launch();
+    server.setOnline(false);
+    await a.addScoreEntry(newScore);
+    await b.addScoreEntry({ ...newScore, matchId: 2, value: 43 });
+    server.setOnline(true);
+    await Promise.all([a.syncNow(), b.syncNow()]);
+    await vi.waitFor(async () => {
+      expect(await a.scores(2)).toEqual([43]);
+      expect(await b.scores(1)).toContain(42);
+    });
+    expect(records(await a.exportAll())).toEqual(records(await b.exportAll()));
+  });
+
+  it('asks when both devices changed the same score and changes nothing until then', async () => {
+    oldDeviceWrites(appData());
+    const a = await device();
+    await a.launch();
+    server.setOnline(false);
+    await a.updateScoreEntry(1, { value: 77 });
+    server.setOnline(true);
+    const next = appData();
+    next.scoreEntries[0].value = 66;
+    oldDeviceWrites(next);
+    await vi.waitFor(() => expect(a.getSyncStatus().state).toBe('conflict'));
+    expect(await a.scores()).toContain(77);
+    expect(roomScores()).toContain(66);
+
+    await a.resolveConflicts('local');
+    expect(a.getSyncStatus().state).toBe('synced');
+    expect(roomScores()).toContain(77);
+    expect((await a.listBackups())[0].reason).toMatch(/combined/);
+  });
+
+  it('refuses a room with broken data and leaves this device alone', async () => {
+    oldDeviceWrites(appData());
+    const a = await device();
+    await a.launch();
+    server.put(ROOM, { appData: { players: [] }, updatedAt: 1, updatedByDevice: 'x' });
+    await vi.waitFor(() => expect(a.getSyncStatus().state).toBe('unsynced'));
+    expect(await a.getPlayers()).toHaveLength(2);
+  });
+
+  it('does not create a room that has disappeared', async () => {
+    const a = await device();
+    await a.importAll(appData());
+    await a.launch('missing');
+    expect(server.writes).toBe(0);
+  });
+
+  it('carries a round comment to another device', async () => {
+    oldDeviceWrites(appData());
+    const a = await device();
+    await a.launch();
+    const b = await device();
+    await b.launch();
+    await a.setRoundComment(1, { key: 'k', text: 'Ouch.', createdAt: 5 });
+    await vi.waitFor(async () => expect((await b.getMatch(1))?.roundComment?.text).toBe('Ouch.'));
+  });
+});
+
+describe('joining a room', () => {
+  const choose = async (id: string, seen: string[] = []) => {
+    const btn = await vi.waitFor(() => {
+      const found = document.querySelector<HTMLElement>(`[data-choice="${id}"]`);
+      expect(found).not.toBeNull();
+      return found!;
+    });
+    seen.push(document.querySelector('.modal')!.textContent!);
+    btn.click();
+  };
+
+  async function deviceWithOwnData() {
+    const a = await device();
+    const { askToJoinRoom } = await import('../src/room-join');
+    await a.importAll(appData({ players: [{ ...appData().players[0], displayName: 'Zoe', createdAt: 7 }], games: [], gameNights: [], matches: [], scoreEntries: [] }));
+    return { ...a, askToJoinRoom };
+  }
+
+  it('changes nothing when cancelled, and keeps the previous room', async () => {
+    oldDeviceWrites(appData());
+    const a = await deviceWithOwnData();
+    a.saveRoomConfig({ roomId: 'old-room', lastSync: 1 });
+    for (const id of ['test-room', 'new-room']) {
+      const writes = server.writes;
+      const joining = a.askToJoinRoom(id);
+      await choose('cancel');
+      expect(await joining).toBe(false);
+      expect(server.writes).toBe(writes);
+      expect((await a.getPlayers()).map(p => p.displayName)).toEqual(['Zoe']);
+      expect(a.getRoomConfig()?.roomId).toBe('old-room');
+    }
+  });
+
+  it('replaces the local data after a backup', async () => {
+    oldDeviceWrites(appData());
+    const a = await deviceWithOwnData();
+    const joining = a.askToJoinRoom('test-room');
+    await choose('replace');
+    expect(await joining).toBe(true);
+    expect(await a.getPlayers()).toHaveLength(2);
+    expect((await a.listBackups())[0].data.players[0].displayName).toBe('Zoe');
+    a.stopRoomSync();
+  });
+
+  it('combines both', async () => {
+    oldDeviceWrites(appData());
+    const a = await deviceWithOwnData();
+    const joining = a.askToJoinRoom('test-room');
+    await choose('merge');
+    expect(await joining).toBe(true);
+    await vi.waitFor(() => expect(room().appData.players.map(p => p.displayName)).toEqual(['Ann', 'Ben', 'Zoe']));
+    expect(await a.getPlayers()).toHaveLength(3);
+    a.stopRoomSync();
+  });
+
+  it('creates a missing room only after asking, without demo data', async () => {
+    const a = await device();
+    const { askToJoinRoom } = await import('../src/room-join');
+    const { seedDemoData } = await import('../src/demo');
+    await seedDemoData();
+    await a.createPlayer({ displayName: 'Zoe', color: '#3b82f6', active: true, createdAt: 7 });
+    const seen: string[] = [];
+    const joining = askToJoinRoom('test-room');
+    await choose('create', seen);
+    expect(await joining).toBe(true);
+    expect(seen[0]).toContain('1 player');
+    expect(room().appData.players.map(p => p.displayName)).toEqual(['Zoe']);
+    expect(room().appData.gameNights).toEqual([]);
+    a.stopRoomSync();
   });
 });

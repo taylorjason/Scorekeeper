@@ -8,10 +8,11 @@ import type { ExternalGameData } from '../import-game';
 import { importErrorMessage, validateAppData } from '../validate';
 import { getSyncConfig, saveSyncConfig, testConnection, syncToGitHub, syncFromGitHub, validateSyncConfig } from '../github';
 import {
-  getRoomConfig, saveRoomConfig, clearRoomConfig, generateRoomId,
-  buildShareableUrl, initFirebaseSync, teardownFirebaseSync,
-  isFirebaseSyncActive, pushNow, pullNow,
+  getRoomConfig, saveRoomConfig, generateRoomId, buildShareableUrl, isFirebaseSyncActive,
+  getSyncStatus, notSyncedReason, leaveRoom, resolveConflicts, startRoomSync, syncNow, SYNC_STATUS,
 } from '../firebase-sync';
+import { askSide, askToJoinRoom } from '../room-join';
+import { getBackup, listBackups, saveBackup } from '../sync-store';
 import { SNARK_LEVELS, loadRoundCommentSettings, saveRoundCommentSettings } from '../round-comment';
 import { loadApiKey } from '../custom-stats';
 import { getVoices, speak, speechSupported } from '../speech';
@@ -98,9 +99,8 @@ export class Settings {
           <section class="settings-section" aria-labelledby="live-sync-heading">
             <h2 class="settings-section-title" id="live-sync-heading">
               <span>⚡</span> Live Sync
-              ${isFirebaseSyncActive() ? '<span class="sync-live-badge">● Live</span>' : ''}
             </h2>
-            ${this.renderFirebaseSection()}
+            <div id="fb-section">${this.renderFirebaseSection()}</div>
           </section>
 
           <section class="settings-section" aria-labelledby="git-sync-heading">
@@ -194,6 +194,12 @@ export class Settings {
                 <button class="btn btn-danger btn-full" id="clear-data-btn">🗑️ Clear All Data</button>
               </div>
             </div>
+          </section>
+
+          <section class="settings-section" aria-labelledby="backups-heading">
+            <h2 class="settings-section-title" id="backups-heading"><span>🛟</span> Backups on This Device</h2>
+            <p class="text-sm text-muted mb-2">Saved before something replaces your data. The newest 10 are kept.</p>
+            <div class="card" id="backups-list"></div>
           </section>
 
           <section class="settings-section" aria-labelledby="appearance-heading">
@@ -351,8 +357,9 @@ export class Settings {
               <div class="font-semibold">Room ID</div>
               <div class="text-sm text-muted font-mono">${escHtml(cfg.roomId)}</div>
             </div>
-            <span class="badge badge-success">Connected</span>
+            ${this.renderSyncBadge()}
           </div>
+          ${this.renderSyncProblem()}
 
           <div class="text-sm text-muted mb-3">
             Last sync: <strong id="fb-last-sync">${this.formatTimestamp(cfg.lastSync)}</strong>
@@ -365,7 +372,7 @@ export class Settings {
                 readonly value="${escHtml(shareUrl)}" aria-label="Shareable room link" />
               <button class="btn btn-secondary" id="fb-copy-url-btn" type="button">Copy</button>
             </div>
-            <span class="form-hint">Anyone who opens this link joins your room automatically.</span>
+            <span class="form-hint">Anyone who opens this link can join your room.</span>
           </div>
 
           <div id="fb-qr-container" class="mb-3" style="text-align:center"></div>
@@ -373,10 +380,7 @@ export class Settings {
             Show QR Code
           </button>
 
-          <div class="btn-group mb-2">
-            <button class="btn btn-primary flex-1" id="fb-push-btn" type="button">↑ Push Now</button>
-            <button class="btn btn-secondary flex-1" id="fb-pull-btn" type="button">↓ Pull Now</button>
-          </div>
+          <button class="btn btn-primary btn-full mb-2" id="fb-sync-btn" type="button">Sync Now</button>
           <button class="btn btn-danger btn-full" id="fb-disconnect-btn" type="button">
             Disconnect
           </button>
@@ -411,6 +415,30 @@ export class Settings {
         </form>
       </div>
     `;
+  }
+
+  private renderSyncBadge(): string {
+    switch (getSyncStatus().state) {
+      case 'synced': return '<span class="badge badge-success">● Live</span>';
+      case 'connecting': return '<span class="badge badge-muted">Connecting…</span>';
+      case 'pending': return '<span class="badge badge-muted">Syncing…</span>';
+      default: return '<span class="badge badge-warning">Not synced</span>';
+    }
+  }
+
+  private renderSyncProblem(): string {
+    const reason = notSyncedReason();
+    if (!reason) return '';
+    const { state } = getSyncStatus();
+    const action = state === 'conflict' ? 'Choose…' : state === 'missing' ? 'Create the room again…' : '';
+    return `
+      <div class="alert alert-warning mb-3">
+        <span>⚠️</span>
+        <div>
+          <div>${escHtml(reason)} Changes made here are kept on this device.</div>
+          ${action ? `<button class="btn btn-secondary btn-sm mt-2" id="fb-fix-btn" type="button">${action}</button>` : ''}
+        </div>
+      </div>`;
   }
 
   private renderPlayersList(): string {
@@ -692,6 +720,8 @@ export class Settings {
   }
 
   afterRender(): void {
+    window.addEventListener(SYNC_STATUS, this.onSyncStatus); // adding it twice has no effect
+    void this.renderBackups();
     this.bindCommentsSection();
     document.querySelectorAll<HTMLButtonElement>('[data-settings-tab]').forEach(btn => {
       btn.addEventListener('click', () => {
@@ -896,41 +926,33 @@ export class Settings {
         }
       });
 
-      document.getElementById('fb-push-btn')?.addEventListener('click', async () => {
-        const btn = document.getElementById('fb-push-btn') as HTMLButtonElement;
-        btn.disabled = true; btn.textContent = 'Pushing…';
-        try {
-          const result = await pushNow();
-          showToast(result.message, result.ok ? 'success' : 'error');
-          if (result.ok) {
-            this.roomConfig = getRoomConfig();
-            const timeEl = document.getElementById('fb-last-sync');
-            if (timeEl) timeEl.textContent = this.formatTimestamp(this.roomConfig?.lastSync);
-          }
-        } finally { btn.disabled = false; btn.textContent = '↑ Push Now'; }
+      document.getElementById('fb-sync-btn')?.addEventListener('click', async () => {
+        const btn = document.getElementById('fb-sync-btn') as HTMLButtonElement;
+        btn.disabled = true; btn.textContent = 'Syncing…';
+        const result = await syncNow();
+        showToast(result.message, result.ok ? 'success' : 'error');
+        this.refreshFirebaseSection();
       });
 
-      document.getElementById('fb-pull-btn')?.addEventListener('click', async () => {
-        const btn = document.getElementById('fb-pull-btn') as HTMLButtonElement;
-        btn.disabled = true; btn.textContent = 'Pulling…';
-        try {
-          const result = await pullNow();
-          showToast(result.message, result.ok ? 'success' : 'error');
-          if (result.ok) {
-            this.roomConfig = getRoomConfig();
-            const timeEl = document.getElementById('fb-last-sync');
-            if (timeEl) timeEl.textContent = this.formatTimestamp(this.roomConfig?.lastSync);
+      document.getElementById('fb-fix-btn')?.addEventListener('click', async () => {
+        const status = getSyncStatus();
+        if (status.state === 'conflict') {
+          const side = await askSide(status.conflicts);
+          if (side) await resolveConflicts(side);
+        } else {
+          leaveRoom();
+          if (!await askToJoinRoom(cfg.roomId)) { // back to waiting for the room
+            saveRoomConfig(cfg);
+            startRoomSync();
           }
-        } finally { btn.disabled = false; btn.textContent = '↓ Pull Now'; }
+          this.refreshFirebaseSection();
+        }
       });
 
       document.getElementById('fb-disconnect-btn')?.addEventListener('click', () => {
         if (!confirm('Disconnect from live sync? Local data is kept, sync stops.')) return;
-        teardownFirebaseSync();
-        clearRoomConfig();
-        this.roomConfig = null;
-        const container = document.getElementById('view-container');
-        if (container) { container.innerHTML = this.render(); this.afterRender(); }
+        leaveRoom();
+        this.refreshFirebaseSection();
         showToast('Disconnected from live sync', 'info');
       });
 
@@ -956,35 +978,41 @@ export class Settings {
         return;
       }
 
-      const config: FirebaseRoomConfig = { roomId };
-      saveRoomConfig(config);
-      this.roomConfig = config;
-
       const btn = document.getElementById('fb-connect-btn') as HTMLButtonElement;
       btn.disabled = true; btn.textContent = 'Connecting…';
-
-      try {
-        const result = await initFirebaseSync(config, () => {
-          // Remote update: reload this settings view
-          const container = document.getElementById('view-container');
-          if (container) { container.innerHTML = this.render(); this.afterRender(); }
-        });
-
-        if (result.ok) {
-          showToast(result.message, 'success');
-          this.roomConfig = getRoomConfig();
-          const container = document.getElementById('view-container');
-          if (container) { container.innerHTML = this.render(); this.afterRender(); }
-        } else {
-          showToast(result.message, 'error');
-          btn.disabled = false; btn.textContent = 'Connect & Sync';
-        }
-      } catch (err) {
-        showToast(`Connection error: ${err instanceof Error ? err.message : String(err)}`, 'error');
+      if (await askToJoinRoom(roomId)) {
+        await this.load();
+        this.reRender();
+      } else {
         btn.disabled = false; btn.textContent = 'Connect & Sync';
       }
     });
   }
+
+  private reRender(): void {
+    const container = document.getElementById('view-container');
+    if (!container) return;
+    container.innerHTML = this.render();
+    this.afterRender();
+  }
+
+  /** Redraw only the room section, so nothing typed elsewhere is lost. */
+  private refreshFirebaseSection = (): void => {
+    const section = document.getElementById('fb-section');
+    if (!section) return;
+    this.roomConfig = getRoomConfig();
+    section.innerHTML = this.renderFirebaseSection();
+    this.bindFirebaseSection();
+  };
+
+  teardown(): void {
+    window.removeEventListener(SYNC_STATUS, this.onSyncStatus);
+  }
+
+  /** Redraw the room section while connected; without a room it is a form. */
+  private onSyncStatus = (): void => {
+    if (isFirebaseSyncActive()) this.refreshFirebaseSection();
+  };
 
   private bindColorSwatches(): void {
     document.querySelectorAll<HTMLElement>('.color-swatch').forEach(swatch => {
@@ -1329,7 +1357,7 @@ export class Settings {
         this.syncConfig = config;
         const label = config.provider === 'gitea' ? 'Gitea' : 'GitHub';
         const result = await syncFromGitHub(config, async () =>
-          confirm(`Local data exists. Overwrite with ${label} data? This cannot be undone.`)
+          confirm(`Local data exists. Overwrite with ${label} data${isFirebaseSyncActive() ? ', for everyone in your room' : ''}?`)
         );
         showToast(result.message, result.ok ? 'success' : 'error');
         if (result.ok) {
@@ -1346,6 +1374,45 @@ export class Settings {
         }
       } finally { btn.disabled = false; btn.textContent = '↓ Pull'; }
     });
+  }
+
+  private async renderBackups(): Promise<void> {
+    const backups = await listBackups();
+    const list = document.getElementById('backups-list');
+    if (!list) return;
+    list.innerHTML = backups.length === 0
+      ? '<p class="text-sm text-muted">No backups yet.</p>'
+      : backups.map(b => `
+        <div class="flex items-center gap-3" style="padding:0.5rem 0">
+          <div class="flex-1">
+            <div class="font-semibold text-sm">${escHtml(new Date(b.createdAt).toLocaleString())}</div>
+            <div class="text-xs text-muted">${escHtml(b.reason)} · ${b.data.gameNights.length} nights, ${b.data.scoreEntries.length} scores</div>
+          </div>
+          <button class="btn btn-secondary btn-sm restore-backup-btn" type="button" data-backup-id="${escHtml(b.id)}">Restore</button>
+        </div>`).join('');
+    list.querySelectorAll<HTMLButtonElement>('.restore-backup-btn').forEach(btn => {
+      btn.addEventListener('click', () => this.restoreBackup(Number(btn.dataset['backupId'])));
+    });
+  }
+
+  private async restoreBackup(id: number): Promise<void> {
+    const inRoom = isFirebaseSyncActive();
+    const ok = confirm('Replace the data on this device with this backup? The current data is backed up first.'
+      + (inRoom ? ' This device also leaves the room, so nobody else\'s data changes.' : ''));
+    if (!ok) return;
+    try {
+      const backup = await getBackup(id);
+      if (!backup) return;
+      if (inRoom) leaveRoom();
+      await saveBackup('Before restoring a backup', await exportAll());
+      await importAll(backup.data);
+      showToast('Backup restored', 'success');
+      await this.load();
+      this.reRender();
+    } catch (err) {
+      console.error(err);
+      showToast('Could not restore the backup. Your data was not changed.', 'error');
+    }
   }
 
   private bindDataButtons(): void {
@@ -1377,7 +1444,8 @@ export class Settings {
       try {
         const data = JSON.parse(await file.text()) as unknown;
         validateAppData(data); // say so before asking to replace anything
-        if (!confirm('Import will replace ALL current data. Continue?')) return;
+        if (!confirm(`Import will replace ALL current data${isFirebaseSyncActive() ? ', for everyone in your room' : ''}. Continue?`)) return;
+        await saveBackup('Before importing a file', await exportAll());
         await importAll(data);
         showToast('Data imported successfully!', 'success');
         await this.load();

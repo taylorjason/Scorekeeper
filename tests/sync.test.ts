@@ -299,8 +299,36 @@ describe('joining a room', () => {
     await choose('create', seen);
     expect(await joining).toBe(true);
     expect(seen[0]).toContain('1 player');
-    expect(room().appData.players.map(p => p.displayName)).toEqual(['Zoe']);
-    expect(room().appData.gameNights).toEqual([]);
+    const { roomId } = a.getRoomConfig()!; // 'test-room' is too short for a new room
+    expect(roomId).toMatch(/^[a-z2-9]{26}$/);
+    expect([...server.docs.keys()]).toEqual([`rooms/${roomId}`]);
+    const created = server.docs.get(`rooms/${roomId}`) as RoomFile;
+    expect(created.appData.players.map(p => p.displayName)).toEqual(['Zoe']);
+    expect(created.appData.gameNights).toEqual([]);
     a.stopRoomSync();
+  });
+
+  it('moves a short room to a new one and leaves the old one alone', async () => {
+    oldDeviceWrites(appData());
+    const a = await device();
+    await a.launch();
+    const { askToMoveRoom } = await import('../src/room-join');
+    const before = JSON.stringify(room());
+    const moving = askToMoveRoom();
+    await choose('move');
+    expect(await moving).toBe(true);
+    const { roomId } = a.getRoomConfig()!;
+    expect(a.isLongRoomId(roomId)).toBe(true);
+    const moved = server.docs.get(`rooms/${roomId}`) as RoomFile;
+    expect(records(moved.appData)).toEqual(records(appData()));
+    expect(JSON.stringify(room())).toBe(before);
+    a.stopRoomSync();
+  });
+
+  it('refuses an ID that is not a document name', async () => {
+    const a = await device();
+    const { askToJoinRoom } = await import('../src/room-join');
+    for (const id of ['', '..', 'a/b', '__x__']) expect(await askToJoinRoom(id)).toBe(false);
+    expect(a.getRoomConfig()).toBeNull();
   });
 });

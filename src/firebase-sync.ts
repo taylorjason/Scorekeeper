@@ -63,9 +63,21 @@ export function clearRoomConfig(): void {
 
 // ─── Room ID generation ───────────────────────────────────────────────────────
 
+const ID_LETTERS = 'abcdefghijkmnpqrstuvwxyz23456789'; // 32, without look-alikes
+
+/** 26 letters of 5 random bits each. The ID is the only key to a room, so it must not be guessable. */
 export function generateRoomId(): string {
-  const bytes = crypto.getRandomValues(new Uint8Array(6));
-  return Array.from(bytes, b => b.toString(36).padStart(2, '0')).join('').slice(0, 10);
+  return Array.from(crypto.getRandomValues(new Uint8Array(26)), b => ID_LETTERS[b % 32]).join('');
+}
+
+/** Long enough for a new room. firestore.rules has the same limit. */
+export function isLongRoomId(roomId: string): boolean {
+  return /^[A-Za-z0-9_-]{22,128}$/.test(roomId);
+}
+
+/** Usable as a document name. Rooms from before IDs had to be long are fine. */
+export function isRoomId(roomId: string): boolean {
+  return roomId.length <= 200 && !/[/\s]/.test(roomId) && !/^(\.\.?|__.*__|)$/.test(roomId);
 }
 
 // ─── Shareable URL ────────────────────────────────────────────────────────────
@@ -478,6 +490,7 @@ export async function joinRoom(
   how: { mode: 'replace' } | { mode: 'merge'; localData: Records; prefer?: Side } | { mode: 'create'; localData: Records },
 ): Promise<{ conflicts: Conflict[] }> {
   const client = await getClient({ roomId });
+  if (how.mode === 'create' && !isLongRoomId(roomId)) throw new Error('New rooms need a long ID.');
   const room = await readRoom(client, roomId);
   let data: Records;
   let token: string;

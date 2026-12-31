@@ -11,10 +11,10 @@ import type { ExternalGameData } from '../import-game';
 import { importErrorMessage, validateAppData } from '../validate';
 import { getSyncConfig, saveSyncConfig, testConnection, syncToGitHub, syncFromGitHub, validateSyncConfig } from '../github';
 import {
-  getRoomConfig, saveRoomConfig, generateRoomId, buildShareableUrl, isFirebaseSyncActive,
+  getRoomConfig, saveRoomConfig, generateRoomId, isLongRoomId, buildShareableUrl, isFirebaseSyncActive,
   getSyncStatus, notSyncedReason, leaveRoom, resolveConflicts, startRoomSync, syncNow, SYNC_STATUS,
 } from '../firebase-sync';
-import { askSide, askToJoinRoom } from '../room-join';
+import { askSide, askToJoinRoom, askToMoveRoom } from '../room-join';
 import { getBackup, listBackups, saveBackup } from '../sync-store';
 import { SNARK_LEVELS, loadRoundCommentSettings, saveRoundCommentSettings } from '../round-comment';
 import { loadApiKey } from '../custom-stats';
@@ -364,11 +364,19 @@ export class Settings {
           <div class="toggle-row mb-3">
             <div>
               <div class="font-semibold">Room ID</div>
-              <div class="text-sm text-muted font-mono">${escHtml(cfg.roomId)}</div>
+              <div class="text-sm text-muted font-mono" style="overflow-wrap:anywhere">${escHtml(cfg.roomId)}</div>
             </div>
             ${this.renderSyncBadge()}
           </div>
           ${this.renderSyncProblem()}
+          ${isLongRoomId(cfg.roomId) ? '' : `
+          <div class="alert alert-warning mb-3">
+            <span>🔑</span>
+            <div>
+              <div>This room has a short ID, which others could guess. A new room keeps all your data.</div>
+              <button class="btn btn-secondary btn-sm mt-2" id="fb-move-btn" type="button">Move to a new room…</button>
+            </div>
+          </div>`}
 
           <div class="text-sm text-muted mb-3">
             Last sync: <strong id="fb-last-sync">${this.formatTimestamp(cfg.lastSync)}</strong>
@@ -413,10 +421,10 @@ export class Settings {
             <div class="input-group">
               <input class="form-input font-mono" type="text" id="fb-room-id"
                 value="${escHtml(pendingRoomId)}" autocomplete="off"
-                placeholder="Enter a room ID or generate one" />
+                placeholder="Room ID" />
               <button class="btn btn-secondary" type="button" id="fb-new-room-btn">New</button>
             </div>
-            <span class="form-hint">Share this ID with friends so you all sync to the same room.</span>
+            <span class="form-hint">Keep this ID to create a new room, or enter the one a friend shared with you. The ID is the key to the room, so only give it to people you trust.</span>
           </div>
           <button class="btn btn-primary btn-full" type="submit" id="fb-connect-btn">
             Connect &amp; Sync
@@ -984,6 +992,10 @@ export class Settings {
           }
           this.refreshFirebaseSection();
         }
+      });
+
+      document.getElementById('fb-move-btn')?.addEventListener('click', async () => {
+        if (await askToMoveRoom()) this.refreshFirebaseSection();
       });
 
       document.getElementById('fb-disconnect-btn')?.addEventListener('click', () => {

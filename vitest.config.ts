@@ -5,7 +5,7 @@ import { defineConfig } from 'vitest/config';
 export default defineConfig({
   test: {
     environment: 'happy-dom',
-    include: ['tests/**/*.test.ts'],
+    include: ['tests/*.test.ts'], // tests/rules needs the emulator: npm run test:rules
     setupFiles: ['tests/setup.ts'],
     restoreMocks: true,
   },

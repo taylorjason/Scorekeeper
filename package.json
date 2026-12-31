@@ -8,6 +8,7 @@
     "build": "tsc && vite build",
     "preview": "vite preview",
     "test": "vitest run",
+    "test:rules": "node scripts/firestore-emulator.mjs vitest run --config vitest.rules.config.ts",
     "typecheck": "tsc"
   },
   "dependencies": {

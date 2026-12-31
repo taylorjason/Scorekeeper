@@ -2,7 +2,7 @@
 import { showChoice } from './dialog';
 import { exportAll } from './db';
 import { stripDemoData } from './demo';
-import { getRoomConfig, joinRoom, peekRoom } from './firebase-sync';
+import { generateRoomId, getRoomConfig, isLongRoomId, isRoomId, joinRoom, peekRoom, syncNow } from './firebase-sync';
 import { sameRecords, type Conflict, type Records, type Side } from './merge';
 import { showToast } from './toast';
 
@@ -31,6 +31,10 @@ export function askSide(conflicts: Conflict[]): Promise<Side | null> {
 /** Ask about joining (or creating) a room and do it. Resolves to true once
  *  joined. Until then nothing changes here or in the room. */
 export async function askToJoinRoom(roomId: string): Promise<boolean> {
+  if (!isRoomId(roomId)) {
+    showToast('That is not a room ID', 'error');
+    return false;
+  }
   if (getRoomConfig()?.roomId === roomId) {
     showToast('This device is already in that room', 'info');
     return false;
@@ -73,12 +77,36 @@ export async function askToJoinRoom(roomId: string): Promise<boolean> {
   }
 }
 
-async function askToCreate(roomId: string, own: Records): Promise<boolean> {
-  const ok = await showChoice(`Create room “${roomId}”?`,
-    `There is no room with this ID yet.\nIt would start with this device’s data: ${summary(own)}. Anyone with the ID can see and change it.`,
+async function askToCreate(wanted: string, own: Records): Promise<boolean> {
+  const roomId = isLongRoomId(wanted) ? wanted : generateRoomId();
+  const ok = await showChoice(roomId === wanted ? 'Create a new room?' : `There is no room “${wanted}”`,
+    (roomId === wanted ? 'There is no room with this ID yet.' : 'Check the ID if someone shared it with you. A new room gets a long ID that nobody can guess.')
+    + `\nIt would start with this device’s data: ${summary(own)}. Anyone with the ID can see and change it.`,
     [{ id: 'create', label: 'Create the room', kind: 'primary' }]);
   if (!ok) return false;
   await joinRoom(roomId, { mode: 'create', localData: own });
   showToast('Room created', 'success');
   return true;
+}
+
+/** Move from a room with a short ID to a new one with a long ID. */
+export async function askToMoveRoom(): Promise<boolean> {
+  const old = getRoomConfig();
+  if (!old) return false;
+  const ok = await showChoice('Move to a new room?',
+    'The new room gets a long ID that nobody can guess, and starts with everything from this room. Share its link again: '
+    + 'everyone has to open it once.\n\nThe old room stays as it is, and is no longer updated by this device.',
+    [{ id: 'move', label: 'Move to a new room', kind: 'primary' }]);
+  if (!ok) return false;
+  try {
+    const synced = await syncNow();
+    if (!synced.ok) throw new Error(synced.message);
+    await joinRoom(generateRoomId(), { mode: 'create', localData: stripDemoData(await exportAll()) });
+    showToast('Moved. Now share the new link.', 'success');
+    return true;
+  } catch (err) {
+    console.warn('[room]', err);
+    showToast(`Could not move the room. ${err instanceof Error ? err.message : err}`, 'error');
+    return false;
+  }
 }

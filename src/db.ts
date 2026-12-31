@@ -1,4 +1,5 @@
 import Dexie, { type Table } from 'dexie';
+import { scopedName } from './storage';
 import type { Player, Game, GameNight, Match, ScoreEntry, StatSnapshot, AppData, RoundComment } from './types';
 
 export class ScorekeeperDB extends Dexie {
@@ -10,7 +11,7 @@ export class ScorekeeperDB extends Dexie {
   statSnapshots!: Table<StatSnapshot, number>;
 
   constructor() {
-    super('ScorekeeperDB');
+    super(scopedName('ScorekeeperDB'));
     // Dexie v3 multiplies declared versions by 10 internally (version 1 → IDB 10,
     // version 2 → IDB 20). Keep version 1 so existing IDB-10 browsers upgrade
     // cleanly, and add version 2 so browsers already at IDB-20 open without error.

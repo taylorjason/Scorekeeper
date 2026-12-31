@@ -1,5 +1,6 @@
 import type { SyncConfig, AppData } from './types';
 import { exportAll, importAll } from './db';
+import { storage } from './storage';
 
 const STORAGE_KEY = 'scorekeeper_sync_config';
 
@@ -7,7 +8,7 @@ const STORAGE_KEY = 'scorekeeper_sync_config';
 
 export function getSyncConfig(): SyncConfig | null {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
+    const raw = storage.getItem(STORAGE_KEY);
     if (!raw) return null;
     const cfg = JSON.parse(raw) as SyncConfig;
     // Backfill provider for configs saved before multi-provider support
@@ -19,11 +20,11 @@ export function getSyncConfig(): SyncConfig | null {
 }
 
 export function saveSyncConfig(config: SyncConfig): void {
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(config));
+  storage.setItem(STORAGE_KEY, JSON.stringify(config));
 }
 
 export function clearSyncConfig(): void {
-  localStorage.removeItem(STORAGE_KEY);
+  storage.removeItem(STORAGE_KEY);
 }
 
 // ─── Provider adapter ─────────────────────────────────────────────────────────

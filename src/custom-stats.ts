@@ -1,3 +1,4 @@
+import { storage } from './storage';
 import type { StatRow } from './query-engine';
 
 export interface CustomStat {
@@ -18,18 +19,18 @@ const LS_STATS_KEY = 'scorekeeper_custom_stats';
 const LS_API_KEY   = 'scorekeeper_claude_api_key';
 
 export function loadCustomStats(): CustomStat[] {
-  try { return JSON.parse(localStorage.getItem(LS_STATS_KEY) ?? '[]') as CustomStat[]; }
+  try { return JSON.parse(storage.getItem(LS_STATS_KEY) ?? '[]') as CustomStat[]; }
   catch { return []; }
 }
 
 export function saveCustomStats(stats: CustomStat[]): void {
-  localStorage.setItem(LS_STATS_KEY, JSON.stringify(stats));
+  storage.setItem(LS_STATS_KEY, JSON.stringify(stats));
 }
 
-export function loadApiKey(): string  { return localStorage.getItem(LS_API_KEY) ?? ''; }
+export function loadApiKey(): string  { return storage.getItem(LS_API_KEY) ?? ''; }
 export function saveApiKey(key: string): void {
-  if (key) localStorage.setItem(LS_API_KEY, key);
-  else localStorage.removeItem(LS_API_KEY);
+  if (key) storage.setItem(LS_API_KEY, key);
+  else storage.removeItem(LS_API_KEY);
 }
 
 // ─── Code generation ───────────────────────────────────────────────────────────

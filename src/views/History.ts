@@ -3,6 +3,7 @@ import {
   deleteGameNight, createMatch, reopenMatch, db
 } from '../db';
 import { navigate } from '../router';
+import { tabStorage } from '../storage';
 import { showToast } from '../toast';
 import { escHtml, computeRoundDurations, formatDuration } from '../utils';
 import { PlayerOrderPicker } from '../player-order';
@@ -208,9 +209,9 @@ export class History {
 
   private renderNightItem(item: NightWithMatches): string {
     const { night, matches } = item;
-    const highlightId = sessionStorage.getItem('highlight-night');
+    const highlightId = tabStorage.getItem('highlight-night');
     const isHighlighted = String(night.id) === highlightId;
-    if (isHighlighted) sessionStorage.removeItem('highlight-night');
+    if (isHighlighted) tabStorage.removeItem('highlight-night');
 
     const completedMatches = matches.filter(m => m.match.status === 'completed');
     const activeMatches = matches.filter(m => m.match.status === 'active');

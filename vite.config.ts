@@ -15,6 +15,9 @@ const BUILD_NUMBER = process.env['BUILD_NUMBER']
     })();
 const APP_VERSION = '1.0.0';
 const BUILD_TIME = new Date().toISOString();
+// Set only by the preview workflow. Preview builds share the live app's origin,
+// so src/storage.ts gives everything they save a different name.
+const PREVIEW = process.env['PREVIEW_BUILD'] === 'true';
 
 export default defineConfig({
   base: './',
@@ -22,6 +25,7 @@ export default defineConfig({
     __APP_VERSION__: JSON.stringify(APP_VERSION),
     __BUILD_NUMBER__: BUILD_NUMBER,
     __BUILD_TIME__: JSON.stringify(BUILD_TIME),
+    __PREVIEW__: PREVIEW,
   },
   plugins: [
     // Inject build info into the HTML loading screen — visible before any JS runs
@@ -42,8 +46,8 @@ export default defineConfig({
         navigateFallbackDenylist: [/\/dev-env\//],
       },
       manifest: {
-        name: 'Game Night Scorekeeper',
-        short_name: 'Scorekeeper',
+        name: PREVIEW ? 'Scorekeeper Preview' : 'Game Night Scorekeeper',
+        short_name: PREVIEW ? 'SK Preview' : 'Scorekeeper',
         description: 'Track scores and stats for game nights',
         theme_color: '#6366f1',
         background_color: '#0f172a',

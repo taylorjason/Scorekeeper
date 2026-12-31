@@ -1,6 +1,7 @@
 import { getGameNights, getActiveMatch } from '../db';
 import { computeLeaderboard } from '../stats';
 import { navigate } from '../router';
+import { tabStorage } from '../storage';
 import { escHtml } from '../utils';
 import type { GameNight, Match } from '../types';
 
@@ -174,7 +175,7 @@ export class Dashboard {
         // Navigate to history with this night highlighted
         navigate('history');
         // After navigate, scroll to night - done in History view
-        sessionStorage.setItem('highlight-night', nightId);
+        tabStorage.setItem('highlight-night', nightId);
       });
     });
   }

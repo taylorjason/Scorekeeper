@@ -1,5 +1,6 @@
 import type { FirebaseRoomConfig, AppData } from './types';
 import { exportAll, importAll } from './db';
+import { IS_PREVIEW, storage } from './storage';
 
 const ROOM_CONFIG_KEY = 'scorekeeper_firebase_room';
 const DEVICE_ID_KEY = 'scorekeeper_device_id';
@@ -26,10 +27,10 @@ function generateUUID(): string {
 }
 
 function getDeviceId(): string {
-  let id = localStorage.getItem(DEVICE_ID_KEY);
+  let id = storage.getItem(DEVICE_ID_KEY);
   if (!id) {
     id = generateUUID();
-    localStorage.setItem(DEVICE_ID_KEY, id);
+    storage.setItem(DEVICE_ID_KEY, id);
   }
   return id;
 }
@@ -37,8 +38,9 @@ function getDeviceId(): string {
 // ─── Config persistence ───────────────────────────────────────────────────────
 
 export function getRoomConfig(): FirebaseRoomConfig | null {
+  if (IS_PREVIEW) return null;
   try {
-    const raw = localStorage.getItem(ROOM_CONFIG_KEY);
+    const raw = storage.getItem(ROOM_CONFIG_KEY);
     return raw ? (JSON.parse(raw) as FirebaseRoomConfig) : null;
   } catch {
     return null;
@@ -46,11 +48,11 @@ export function getRoomConfig(): FirebaseRoomConfig | null {
 }
 
 export function saveRoomConfig(config: FirebaseRoomConfig): void {
-  localStorage.setItem(ROOM_CONFIG_KEY, JSON.stringify(config));
+  storage.setItem(ROOM_CONFIG_KEY, JSON.stringify(config));
 }
 
 export function clearRoomConfig(): void {
-  localStorage.removeItem(ROOM_CONFIG_KEY);
+  storage.removeItem(ROOM_CONFIG_KEY);
 }
 
 // ─── Room ID generation ───────────────────────────────────────────────────────
@@ -138,6 +140,7 @@ export async function initFirebaseSync(
   onRemoteUpdate: () => void,
 ): Promise<{ ok: boolean; message: string }> {
   teardownFirebaseSync();
+  if (IS_PREVIEW) return { ok: false, message: 'Room sync is off in preview builds' };
 
   try {
     const { initializeApp, getApps, getApp } = await import('firebase/app');

@@ -4,6 +4,7 @@ import { initRouter, onRouteChange, getCurrentRoute, navigate } from './router';
 import type { ParsedRoute } from './router';
 export { showToast } from './toast';
 import { showToast } from './toast';
+import { IS_PREVIEW, storage } from './storage';
 import {
   getRoomConfig, saveRoomConfig, parseRoomFromHash, initFirebaseSync,
 } from './firebase-sync';
@@ -138,6 +139,8 @@ function renderAppShell(): void {
 
     <main id="view-container" class="main-content" role="main"></main>
 
+    ${IS_PREVIEW ? '<div class="preview-label" role="note">Preview</div>' : ''}
+
     <footer class="version-footer" aria-label="App version">
       v${__APP_VERSION__} · build&nbsp;${__BUILD_NUMBER__}
       <span class="version-time">${new Date(__BUILD_TIME__).toLocaleString()}</span>
@@ -205,16 +208,16 @@ function renderAppShell(): void {
     const isDark = html.getAttribute('data-theme') === 'dark';
     const next = isDark ? 'light' : 'dark';
     html.setAttribute('data-theme', next);
-    localStorage.setItem('scorekeeper_theme', next);
+    storage.setItem('scorekeeper_theme', next);
     showToast(`Switched to ${next} mode`, 'info');
   });
 
-  const savedCollapsed = localStorage.getItem('scorekeeper_sidebar_collapsed') === 'true';
+  const savedCollapsed = storage.getItem('scorekeeper_sidebar_collapsed') === 'true';
   if (savedCollapsed) document.body.classList.add('sidebar-collapsed');
 
   const toggleSidebar = () => {
     const collapsed = document.body.classList.toggle('sidebar-collapsed');
-    localStorage.setItem('scorekeeper_sidebar_collapsed', String(collapsed));
+    storage.setItem('scorekeeper_sidebar_collapsed', String(collapsed));
   };
   document.getElementById('sidebar-toggle')?.addEventListener('click', toggleSidebar);
   // clicking the brand icon when collapsed expands the sidebar
@@ -224,15 +227,15 @@ function renderAppShell(): void {
 }
 
 async function init(): Promise<void> {
-  const savedTheme = localStorage.getItem('scorekeeper_theme') ?? 'dark';
+  const savedTheme = storage.getItem('scorekeeper_theme') ?? 'dark';
   document.documentElement.setAttribute('data-theme', savedTheme);
 
   // Check for room join link in URL hash — auto-import the config
   const hashRoom = parseRoomFromHash();
   if (hashRoom) {
-    saveRoomConfig(hashRoom);
+    if (!IS_PREVIEW) saveRoomConfig(hashRoom);
     window.history.replaceState(null, '', window.location.pathname + window.location.search);
-    showToast('Room config imported — connecting…', 'info');
+    showToast(IS_PREVIEW ? 'Room sync is off in preview builds' : 'Room config imported — connecting…', 'info');
   }
 
   // Render the shell immediately so the user never stares at a spinner

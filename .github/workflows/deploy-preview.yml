@@ -38,6 +38,7 @@ jobs:
         run: npm run build
         env:
           BUILD_NUMBER: ${{ github.run_number }}
+          PREVIEW_BUILD: 'true'
 
       - name: Deploy to dev-env subdirectory
         uses: peaceiris/actions-gh-pages@v4

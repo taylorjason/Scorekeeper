@@ -1,4 +1,5 @@
 import { db } from './db';
+import { storage } from './storage';
 import { computeRoundDurations } from './utils';
 import type { Player, Game, GameNight, ScoreEntry } from './types';
 
@@ -226,7 +227,7 @@ const CONFIG_KEY = 'scorekeeper_stat_fields';
 
 export function loadFieldConfig(): FieldConfig {
   try {
-    const raw = localStorage.getItem(CONFIG_KEY);
+    const raw = storage.getItem(CONFIG_KEY);
     if (raw) {
       const parsed = JSON.parse(raw) as Partial<FieldConfig>;
       // Merge: any newly added built-in fields get enabled by default
@@ -250,7 +251,7 @@ export function loadFieldConfig(): FieldConfig {
 }
 
 export function saveFieldConfig(config: FieldConfig): void {
-  localStorage.setItem(CONFIG_KEY, JSON.stringify(config));
+  storage.setItem(CONFIG_KEY, JSON.stringify(config));
 }
 
 function compileExpression(expr: string): (row: StatRow) => unknown {

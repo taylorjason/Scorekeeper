@@ -15,6 +15,7 @@ import { SNARK_LEVELS, loadRoundCommentSettings, saveRoundCommentSettings } from
 import { loadApiKey } from '../custom-stats';
 import { getVoices, speak, speechSupported } from '../speech';
 import { showToast } from '../toast';
+import { IS_PREVIEW, storage } from '../storage';
 import { escHtml } from '../utils';
 import { PLAYER_COLORS } from '../constants';
 import type { Player, Game, SyncConfig, FirebaseRoomConfig } from '../types';
@@ -329,6 +330,14 @@ export class Settings {
   }
 
   private renderFirebaseSection(): string {
+    if (IS_PREVIEW) {
+      return `
+        <div class="alert alert-info mb-3">
+          <span>ℹ️</span>
+          <span>Room sync is off in this preview, so it can't change a real room.</span>
+        </div>`;
+    }
+
     const cfg = this.roomConfig;
     const active = isFirebaseSyncActive();
 
@@ -1444,7 +1453,7 @@ export class Settings {
       const isDark = toggle.checked;
       const theme = isDark ? 'dark' : 'light';
       document.documentElement.setAttribute('data-theme', theme);
-      localStorage.setItem('theme', theme);
+      storage.setItem('theme', theme);
       toggle.setAttribute('aria-checked', String(isDark));
     });
   }

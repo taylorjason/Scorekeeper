@@ -2994,3 +2994,19 @@ button, input, select, textarea {
   padding: 0.25rem 0;
 }
 
+
+/* ─── Preview builds ───────────────────────────────────────────────────────── */
+.preview-label {
+  position: fixed;
+  top: env(safe-area-inset-top, 0px);
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 1000;
+  padding: 1px 12px 2px;
+  border-radius: 0 0 8px 8px;
+  background: #b45309;
+  color: #fff;
+  font-size: 0.7rem;
+  font-weight: 700;
+  pointer-events: none;
+}

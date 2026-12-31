@@ -8,6 +8,7 @@ import { db, getMatch, getScoreEntriesForMatch, setRoundComment } from './db';
 import { loadApiKey } from './custom-stats';
 import { getPlayerCurrentPhase, getTotalPhases } from './round-entry';
 import { primeSpeech, speak, speechPrimed } from './speech';
+import { storage } from './storage';
 import { showToast } from './toast';
 import type { Game, Match, Player, ScoreEntry } from './types';
 
@@ -55,7 +56,7 @@ export interface RoundCommentSettings {
 export function loadRoundCommentSettings(): RoundCommentSettings {
   let saved: Partial<RoundCommentSettings> | null = null;
   try {
-    saved = JSON.parse(localStorage.getItem(LS_SETTINGS_KEY) ?? 'null') as Partial<RoundCommentSettings> | null;
+    saved = JSON.parse(storage.getItem(LS_SETTINGS_KEY) ?? 'null') as Partial<RoundCommentSettings> | null;
   } catch { /* corrupt value: use the defaults */ }
   return {
     snark: saved?.snark !== undefined && SNARK_LEVELS[saved.snark] ? saved.snark : 1,
@@ -67,7 +68,7 @@ export function loadRoundCommentSettings(): RoundCommentSettings {
 }
 
 export function saveRoundCommentSettings(settings: RoundCommentSettings): void {
-  localStorage.setItem(LS_SETTINGS_KEY, JSON.stringify(settings));
+  storage.setItem(LS_SETTINGS_KEY, JSON.stringify(settings));
 }
 
 // ─── Prompt ───────────────────────────────────────────────────────────────────
@@ -182,8 +183,8 @@ const SPEAK_WITHIN_MS = 2 * 60_000;
  *  all tabs, so scoring and showing the scoreboard on one computer speaks once. */
 function speakComment(key: string, text: string, onBlocked: () => void): void {
   const id = `${key}|${text}`;
-  if (localStorage.getItem(LS_LAST_SPOKEN_KEY) === id) return;
-  localStorage.setItem(LS_LAST_SPOKEN_KEY, id);
+  if (storage.getItem(LS_LAST_SPOKEN_KEY) === id) return;
+  storage.setItem(LS_LAST_SPOKEN_KEY, id);
   speak(text, loadRoundCommentSettings().voiceURI, onBlocked);
 }
 

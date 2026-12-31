@@ -2,7 +2,7 @@ import Dexie, { type Table } from 'dexie';
 import { newId } from './ids';
 import { scopedName } from './storage';
 import { FALLBACK_COLOR, matchStart } from './utils';
-import { validateAppData } from './validate';
+import { repairRecords, validateAppData } from './validate';
 import { changes, emptyRecords, TABLES, type Records } from './merge';
 import type { Player, Game, GameNight, Match, ScoreEntry, StatSnapshot, AppData, RoundComment } from './types';
 
@@ -248,7 +248,7 @@ export async function exportAll(): Promise<AppData> {
     db.scoreEntries.toArray(),
   ]);
 
-  return {
+  return repairRecords({
     players,
     games,
     gameNights,
@@ -256,7 +256,7 @@ export async function exportAll(): Promise<AppData> {
     scoreEntries,
     exportedAt: Date.now(),
     version: '1.0.0',
-  };
+  });
 }
 
 /** Replace all data. Throws InvalidDataError, before anything is cleared, if `input` is not a valid export. */
@@ -280,7 +280,7 @@ export async function rewriteAll(change: (current: Records) => Records | null): 
     const current = Object.fromEntries(await Promise.all(
       TABLES.map(async (t, i) => [t, await tables[i].toArray()] as const),
     )) as unknown as Records;
-    const next = change(current);
+    const next = change(repairRecords(current));
     if (!next) return;
     const diff = changes(current, next);
     for (const [i, t] of TABLES.entries()) {

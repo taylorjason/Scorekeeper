@@ -112,7 +112,7 @@ tests/                    # npm test; tests/rules needs npm run test:rules
 - `Match.winnerIds` holds every winner of a shared win; `winnerId` is the first, for old app versions. Decide winners only with `ranking.ts`.
 - `Match.startedAt` is when it was first opened for scoring; missing on older matches.
 - `Match.roundComment` is `{ key, text, createdAt }`.
-- Anything from outside (import, backup, room) goes through `validateAppData()`. Keep reading old data: new fields are optional.
+- Anything from outside (import, backup, room) goes through `validateAppData()`. It repairs or leaves out fields that older versions saved differently (`REPAIRS` in `validate.ts`), and refuses only what it cannot understand. A new required field needs a repair there, because rooms and backups without it exist.
 
 `ScoreEntry.note` carries structured JSON for special modes:
 - Phase 10: `{"phase": 3, "completed": true}`

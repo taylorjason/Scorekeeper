@@ -2,6 +2,11 @@
 // before any of it is stored. Values the screens rely on must have the right
 // shape; fields this version doesn't know are kept as they are, so data written
 // by a newer version still round-trips.
+//
+// Older versions saved some fields in other forms, or without a check. Such a
+// field is repaired or left out, because one of them must never keep people from
+// their scores. Only a record that can't be understood at all is refused.
+import { FALLBACK_COLOR, localDate } from './utils';
 import type { AppData, Match, ScoringMode } from './types';
 
 /** The message says what is wrong in words that can be shown to a person. */
@@ -25,6 +30,7 @@ export function isRecord(v: unknown): v is Rec {
 }
 
 const isId = (v: unknown): v is number => Number.isSafeInteger(v) && (v as number) > 0;
+const isRound = (v: unknown): boolean => v === 0 || isId(v); // imports could start at 0
 const isNumber = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
 const isText = (v: unknown, max: number): v is string => typeof v === 'string' && v.length <= max;
 const isColor = (v: unknown): boolean => typeof v === 'string' && /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.test(v);
@@ -75,12 +81,61 @@ const TABLES: Record<string, { label: string; checks: Checks }> = {
   },
   scoreEntries: {
     label: 'Score',
-    checks: { matchId: isId, playerId: isId, roundNumber: isId, value: isNumber, note: optional(text), createdAt: isNumber },
+    checks: { matchId: isId, playerId: isId, roundNumber: isRound, value: isNumber, note: optional(text), createdAt: isNumber },
   },
 };
 
-/** Returns the data unchanged, or throws InvalidDataError. */
-export function validateAppData(data: unknown): AppData {
+const cutTo = (max: number) => (v: unknown): unknown => (typeof v === 'string' ? v.slice(0, max) : v);
+const since = (v: unknown): number => (isNumber(v) ? v : 0);
+
+function repairDate(v: unknown, { createdAt }: Rec): string {
+  const day = String(v ?? '').slice(0, 10); // from a full timestamp
+  if (isIsoDate(day)) return day;
+  const parsed = new Date(String(v ?? ''));
+  const result = localDate(Number.isNaN(parsed.getTime()) ? new Date(since(createdAt)) : parsed);
+  return isIsoDate(result) ? result : '1970-01-01';
+}
+
+/** What to use for a required field that doesn't pass its check. Any other such
+ *  field is left out if it is optional, and otherwise makes the record unusable. */
+const REPAIRS: Record<string, Record<string, (v: unknown, row: Rec) => unknown>> = {
+  players: { displayName: cutTo(MAX_NAME), color: () => FALLBACK_COLOR, active: () => true, createdAt: since },
+  games: { name: cutTo(MAX_NAME), rules: cutTo(MAX_TEXT), createdAt: since },
+  gameNights: { title: cutTo(MAX_NAME), notes: cutTo(MAX_TEXT), date: repairDate, createdAt: since },
+  matches: {
+    createdAt: since,
+    // The first round comments were saved without a time
+    roundComment: v => (isRecord(v) ? { ...v, createdAt: since(v['createdAt']) } : undefined),
+  },
+  scoreEntries: {
+    createdAt: since,
+    value: v => (typeof v === 'string' && isNumber(parseFloat(v)) ? parseFloat(v) : 0), // it counted as 0 before
+  },
+};
+
+function repairRow(table: string, row: unknown): unknown {
+  if (!isRecord(row)) return row;
+  let result = row;
+  for (const [field, ok] of Object.entries(TABLES[table].checks)) {
+    if (ok(row[field])) continue;
+    const { [field]: _, ...rest } = result;
+    const value = REPAIRS[table][field]?.(row[field], row);
+    if (ok(value)) result = value === undefined ? rest : { ...rest, [field]: value };
+    else if (ok(undefined)) result = rest;
+  }
+  return result;
+}
+
+/** Bring fields from older versions into today's form. Never throws, and leaves the rest as it is. */
+export function repairRecords<T extends object>(data: T): T {
+  return { ...data, ...Object.fromEntries(Object.keys(TABLES)
+    .filter(t => Array.isArray((data as Rec)[t]))
+    .map(t => [t, ((data as Rec)[t] as unknown[]).map(row => repairRow(t, row))])) };
+}
+
+/** Returns the data with older fields repaired, or throws InvalidDataError. */
+export function validateAppData(input: unknown): AppData {
+  const data = isRecord(input) ? repairRecords(input) : input;
   if (isRecord(data) && 'game_name' in data) {
     throw new InvalidDataError('This file holds a single game. Use “Import External Game” for it.');
   }

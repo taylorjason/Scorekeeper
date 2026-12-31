@@ -4,6 +4,7 @@ export interface Player {
   displayName: string;
   color: string; // hex color like "#ef4444"
   active: boolean;
+  archived?: boolean; // deleted, but kept because old matches show them
   createdAt: number; // timestamp ms
 }
 
@@ -18,6 +19,7 @@ export interface Game {
   rules?: string; // optional notes about rules
   targetScore?: number; // for finish-order or target-based modes
   roundLabels?: string[]; // optional per-round names, e.g. ["Phase 1", "Phase 2", ...]
+  archived?: boolean; // deleted, but kept because old matches show it
   createdAt: number;
 }
 
@@ -44,9 +46,11 @@ export interface Match {
   gameId: number;
   playerIds: number[]; // array of Player.id, in play order
   status: 'active' | 'completed';
-  winnerId?: number; // Player.id of winner
+  winnerId?: number; // first of winnerIds; the only one older app versions know
+  winnerIds?: number[]; // everyone who shares the win; use matchWinnerIds() to read it
   firstDealerIndex?: number; // index into playerIds for the first dealer
   roundComment?: RoundComment; // Claude's comment on the latest scored round
+  startedAt?: number; // when it was first opened for scoring, timestamp ms
   createdAt: number;
 }
 

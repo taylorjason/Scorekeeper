@@ -1,22 +1,58 @@
 import './styles/main.css';
 import { seedDemoData } from './demo';
 import { initRouter, onRouteChange, getCurrentRoute, navigate } from './router';
-import type { ParsedRoute } from './router';
+import type { ParsedRoute, Route } from './router';
 export { showToast } from './toast';
 import { showToast } from './toast';
+import { IS_PREVIEW, storage } from './storage';
+import { getTheme, loadTheme, setTheme } from './theme';
+import { closeOverlays } from './dialog';
+import { connectTabs } from './tabs';
+import { escHtml } from './utils';
 import {
-  getRoomConfig, saveRoomConfig, parseRoomFromHash, initFirebaseSync,
+  getRoomConfig, getSyncStatus, leaveRoom, notSyncedReason, parseRoomFromHash, resolveConflicts, startRoomSync,
+  REMOTE_UPDATED, SYNC_STATUS, type RemoteUpdate,
 } from './firebase-sync';
+import { askSide, askToJoinRoom } from './room-join';
 
-let _viewTeardown: (() => void) | null = null;
+interface View {
+  load(id: number): Promise<void>;
+  render(): string;
+  afterRender(): void | Promise<void>;
+  /** Show data that changed on another device or in another tab, without losing what is being typed. */
+  refresh?(): Promise<void>;
+  /** Stop timers and listeners. Nothing may draw after this. */
+  teardown?(): void;
+}
+
+const VIEWS: Record<Route, () => Promise<new () => View>> = {
+  'dashboard': async () => (await import('./views/Dashboard')).Dashboard,
+  'new-night': async () => (await import('./views/NewNight')).NewNight,
+  'match': async () => (await import('./views/ActiveMatch')).ActiveMatch,
+  'history': async () => (await import('./views/History')).History,
+  'stats': async () => (await import('./views/Stats')).Stats,
+  'settings': async () => (await import('./views/Settings')).Settings,
+  'scoreboard': async () => (await import('./views/Scoreboard')).Scoreboard,
+  'round-display': async () => (await import('./views/RoundDisplay')).RoundDisplay,
+  'score-input': async () => (await import('./views/ScoreInput')).ScoreInput,
+};
+
+let currentView: View | null = null;
+let navigation = 0;
 
 async function loadView(parsed: ParsedRoute): Promise<void> {
-  _viewTeardown?.();
-  _viewTeardown = null;
+  // A page that loads slowly must not appear over the one opened after it
+  const mine = ++navigation;
+  const isStale = (): boolean => mine !== navigation;
+
+  currentView?.teardown?.();
+  currentView = null;
+  closeOverlays();
 
   document.body.classList.toggle('scoreboard-mode', parsed.route === 'scoreboard');
   document.body.classList.toggle('round-display-mode', parsed.route === 'round-display');
   document.body.classList.toggle('score-input-mode', parsed.route === 'score-input');
+  updateNav(parsed.route);
 
   const container = document.getElementById('view-container');
   if (!container) return;
@@ -24,94 +60,24 @@ async function loadView(parsed: ParsedRoute): Promise<void> {
   container.innerHTML = '<div class="loading-view"><div class="spinner"></div></div>';
 
   try {
-  switch (parsed.route) {
-    case 'dashboard': {
-      const { Dashboard } = await import('./views/Dashboard');
-      const view = new Dashboard();
-      await view.load();
-      container.innerHTML = view.render();
-      view.afterRender();
-      break;
-    }
-    case 'new-night': {
-      const { NewNight } = await import('./views/NewNight');
-      const view = new NewNight();
-      await view.load();
-      container.innerHTML = view.render();
-      view.afterRender();
-      break;
-    }
-    case 'match': {
-      const { ActiveMatch } = await import('./views/ActiveMatch');
-      const view = new ActiveMatch();
-      await view.load(Number(parsed.params.id));
-      container.innerHTML = view.render();
-      view.afterRender();
-      break;
-    }
-    case 'history': {
-      const { History } = await import('./views/History');
-      const view = new History();
-      await view.load();
-      container.innerHTML = view.render();
-      view.afterRender();
-      break;
-    }
-    case 'stats': {
-      const { Stats } = await import('./views/Stats');
-      const view = new Stats();
-      await view.load();
-      container.innerHTML = view.render();
-      void view.afterRender();
-      _viewTeardown = () => view.teardown();
-      break;
-    }
-    case 'settings': {
-      const { Settings } = await import('./views/Settings');
-      const view = new Settings();
-      await view.load();
-      container.innerHTML = view.render();
-      view.afterRender();
-      break;
-    }
-    case 'scoreboard': {
-      const { Scoreboard } = await import('./views/Scoreboard');
-      const view = new Scoreboard();
-      await view.load(Number(parsed.params.id));
-      container.innerHTML = view.render();
-      view.afterRender();
-      _viewTeardown = () => view.teardown();
-      break;
-    }
-    case 'round-display': {
-      const { RoundDisplay } = await import('./views/RoundDisplay');
-      const view = new RoundDisplay();
-      await view.load(Number(parsed.params.id));
-      container.innerHTML = view.render();
-      view.afterRender();
-      _viewTeardown = () => view.teardown();
-      break;
-    }
-    case 'score-input': {
-      const { ScoreInput } = await import('./views/ScoreInput');
-      const view = new ScoreInput();
-      await view.load(Number(parsed.params.id));
-      container.innerHTML = view.render();
-      view.afterRender();
-      break;
-    }
-  }
+    const ViewClass = await VIEWS[parsed.route]();
+    if (isStale()) return;
+    const view = new ViewClass();
+    await view.load(Number(parsed.params.id));
+    if (isStale()) return;
+    container.innerHTML = view.render();
+    currentView = view;
+    await view.afterRender();
   } catch (err) {
     console.error('View load error:', err);
+    if (isStale()) return;
     container.innerHTML = `
       <div style="padding:2rem;text-align:center;color:var(--danger)">
         <p style="font-size:1.5rem;margin-bottom:0.5rem">⚠️</p>
         <strong>Failed to load view</strong>
-        <p style="margin-top:0.5rem;color:var(--text-muted);font-size:0.875rem">${err instanceof Error ? err.message : String(err)}</p>
+        <p style="margin-top:0.5rem;color:var(--text-muted);font-size:0.875rem">${escHtml(err instanceof Error ? err.message : err)}</p>
       </div>`;
   }
-
-  updateNav(parsed.route);
 }
 
 function updateNav(route: string): void {
@@ -128,6 +94,7 @@ function renderAppShell(): void {
     <header class="app-header">
       <span class="app-logo" aria-hidden="true">🎲</span>
       <h1 class="app-title">Scorekeeper</h1>
+      <button class="sync-warning" id="sync-warning" hidden>⚠️ Not synced</button>
       <button class="btn-icon theme-toggle" id="theme-toggle" aria-label="Toggle theme">
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
           <circle cx="12" cy="12" r="5"/>
@@ -137,6 +104,8 @@ function renderAppShell(): void {
     </header>
 
     <main id="view-container" class="main-content" role="main"></main>
+
+    ${IS_PREVIEW ? '<div class="preview-label" role="note">Preview</div>' : ''}
 
     <footer class="version-footer" aria-label="App version">
       v${__APP_VERSION__} · build&nbsp;${__BUILD_NUMBER__}
@@ -201,20 +170,16 @@ function renderAppShell(): void {
   });
 
   document.getElementById('theme-toggle')?.addEventListener('click', () => {
-    const html = document.documentElement;
-    const isDark = html.getAttribute('data-theme') === 'dark';
-    const next = isDark ? 'light' : 'dark';
-    html.setAttribute('data-theme', next);
-    localStorage.setItem('scorekeeper_theme', next);
-    showToast(`Switched to ${next} mode`, 'info');
+    setTheme(getTheme() === 'dark' ? 'light' : 'dark');
+    showToast(`Switched to ${getTheme()} mode`, 'info');
   });
 
-  const savedCollapsed = localStorage.getItem('scorekeeper_sidebar_collapsed') === 'true';
+  const savedCollapsed = storage.getItem('scorekeeper_sidebar_collapsed') === 'true';
   if (savedCollapsed) document.body.classList.add('sidebar-collapsed');
 
   const toggleSidebar = () => {
     const collapsed = document.body.classList.toggle('sidebar-collapsed');
-    localStorage.setItem('scorekeeper_sidebar_collapsed', String(collapsed));
+    storage.setItem('scorekeeper_sidebar_collapsed', String(collapsed));
   };
   document.getElementById('sidebar-toggle')?.addEventListener('click', toggleSidebar);
   // clicking the brand icon when collapsed expands the sidebar
@@ -224,46 +189,97 @@ function renderAppShell(): void {
 }
 
 async function init(): Promise<void> {
-  const savedTheme = localStorage.getItem('scorekeeper_theme') ?? 'dark';
-  document.documentElement.setAttribute('data-theme', savedTheme);
-
-  // Check for room join link in URL hash — auto-import the config
-  const hashRoom = parseRoomFromHash();
-  if (hashRoom) {
-    saveRoomConfig(hashRoom);
-    window.history.replaceState(null, '', window.location.pathname + window.location.search);
-    showToast('Room config imported — connecting…', 'info');
-  }
-
-  // Render the shell immediately so the user never stares at a spinner
+  loadTheme();
   renderAppShell();
   initRouter();
-  onRouteChange(loadView);
+  bindSync();
+  connectTabs();
 
-  // Start Firebase real-time sync if a room is configured.
-  // Await it so the initial view renders with remote data, not stale local data.
-  // This also prevents the demo-seed race: if Firebase populates the DB first,
-  // seedDemoData will correctly find players > 0 and skip.
-  const roomConfig = getRoomConfig();
-  if (roomConfig) {
-    const onRemoteUpdate = () => {
-      const current = getCurrentRoute();
-      if (current.route === 'match') {
-        showToast('Scores updated by another device', 'info');
-      } else {
-        loadView(current).catch(() => {/* non-fatal */});
-      }
-    };
-    const result = await initFirebaseSync(roomConfig, onRemoteUpdate);
-    if (!result.ok) console.warn('[Firebase] Sync init failed:', result.message);
-  } else {
-    // Only seed demo data when there is no live sync configured.
-    // If Firebase is active, seeding would race with the initial pull and
-    // could push demo players/games into the shared room.
-    seedDemoData().catch(err => console.warn('[Demo] Seed failed (non-fatal):', err));
-  }
+  // A room link only asks a question. Take it out of the address first, so a
+  // reload or the back button doesn't ask again.
+  const linkedRoom = takeRoomLink('');
 
+  // Demo data is only for a device that doesn't use a room, now or in a moment
+  await seedDemoData(!!getRoomConfig() || !!linkedRoom)
+    .catch(err => console.warn('[Demo] Seed failed (non-fatal):', err));
+
+  // Show what is on this device right away. Sync catches up in the background.
+  let shown = window.location.hash;
+  onRouteChange(async parsed => {
+    const room = takeRoomLink(shown);
+    if (room) return joinFromLink(room); // opened while the app was running: keep the screen
+    shown = window.location.hash;
+    await loadView(parsed);
+  });
   await loadView(getCurrentRoute());
+
+  // Older versions saved a room before the first connection worked. Nothing
+  // was exchanged with it yet, so ask like for a new room.
+  const saved = getRoomConfig();
+  const unconfirmed = saved && !saved.lastSync ? saved.roomId : null;
+  if (unconfirmed) leaveRoom();
+  else startRoomSync();
+  const join = linkedRoom ?? unconfirmed;
+  if (join) await joinFromLink(join);
+}
+
+/** The room ID from a #room= link, if there is one. Restores `hash` in the address. */
+function takeRoomLink(hash: string): string | null {
+  const room = parseRoomFromHash();
+  if (!room) return null;
+  window.history.replaceState(null, '', window.location.pathname + window.location.search + hash);
+  if (IS_PREVIEW) {
+    showToast('Room sync is off in preview builds', 'info');
+    return null;
+  }
+  return room.roomId;
+}
+
+async function joinFromLink(roomId: string): Promise<void> {
+  if (await askToJoinRoom(roomId)) {
+    window.history.replaceState(null, '', '#/dashboard');
+    await loadView(getCurrentRoute());
+  }
+}
+
+/** main.ts owns the room connection; views only react to its events. */
+function bindSync(): void {
+  window.addEventListener(REMOTE_UPDATED, e => {
+    const { movedMatches } = (e as CustomEvent<RemoteUpdate>).detail;
+    const current = getCurrentRoute();
+    const moved = movedMatches.get(Number(current.params['id']));
+    if (moved !== undefined) {
+      window.history.replaceState(null, '', `#/${current.route}/${moved}`);
+      void loadView(getCurrentRoute());
+      return;
+    }
+    currentView?.refresh?.().catch(err => console.error('Refresh failed:', err));
+  });
+
+  let asking = false;
+  const showStatus = async (): Promise<void> => {
+    const reason = notSyncedReason();
+    const pill = document.getElementById('sync-warning');
+    if (pill) {
+      pill.hidden = !reason;
+      pill.title = reason ?? '';
+    }
+    const status = getSyncStatus();
+    const onDisplay = ['scoreboard', 'round-display'].includes(getCurrentRoute().route);
+    if (status.state !== 'conflict' || asking || onDisplay || document.hidden) return;
+    asking = true;
+    try {
+      const side = await askSide(status.conflicts);
+      if (side) await resolveConflicts(side);
+    } finally {
+      asking = false;
+    }
+  };
+  window.addEventListener(SYNC_STATUS, () => void showStatus());
+  document.getElementById('sync-warning')?.addEventListener('click', () => {
+    if (getSyncStatus().state === 'conflict') void showStatus();
+    else showToast(`Not synced. ${notSyncedReason() ?? ''}`, 'error');
+  });
 }
 
 init().catch(err => {
@@ -271,7 +287,7 @@ init().catch(err => {
   const app = document.getElementById('app');
   if (app) {
     app.innerHTML = `<div style="padding:2rem;color:#ef4444;text-align:center">
-      <h2>Failed to load app</h2><p>${err instanceof Error ? err.message : String(err)}</p>
+      <h2>Failed to load app</h2><p>${escHtml(err instanceof Error ? err.message : err)}</p>
     </div>`;
   }
 });

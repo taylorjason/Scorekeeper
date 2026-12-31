@@ -1,17 +1,17 @@
 # Scorekeeper TODO
 
-## Bugs
-- [ ] Adding a new player or game creates multiple duplicate copies (reported: added 1 user, got 6 copies; same for games)
-
-## Features
-- [ ] Add matches to a game night after it has already started
-- [ ] Phase 10 built-in game with special scoring (each player tracks their own phase; no fixed round count)
-- [ ] Per-round additional stats capture (e.g. "who went out first" in Five Crowns)
-- [ ] Gitea sync support — **done, see Completed below**
+## Next
+- [ ] Redesign room sync (one record per document, globally unique IDs). Design first.
+- [ ] Host previews on another address than the live app
 
 ## In Progress
 
 ## Completed
+
+- [x] Duplicate players, games and matches from a double tap
+- [x] Add matches to a game night after it has started
+- [x] Phase 10 scoring
+- [x] Who went out first, per round
 
 ### Gitea sync support ✅
 - [x] `types.ts` — added `provider: 'github' | 'gitea'` and `baseUrl?: string` to `SyncConfig`;

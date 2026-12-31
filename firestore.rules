@@ -1,0 +1,52 @@
+rules_version = '2';
+
+// Not deployed automatically. Compare with the live rules before deploying.
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Everything that isn't allowed here is denied: other paths, listing rooms
+    // (it would give away their IDs) and deleting them.
+    match /rooms/{roomId} {
+      allow get: if signedIn();
+      allow create: if signedIn() && isLongId(roomId) && isRoom(request.resource.data);
+      // Rooms with a short ID from before this rule keep working
+      allow update: if signedIn() && isRoom(request.resource.data) && isNewer(request.resource.data, resource.data);
+    }
+
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    // Same limit as isLongRoomId() in src/firebase-sync.ts
+    function isLongId(id) {
+      return id.matches('^[A-Za-z0-9_-]{22,128}$');
+    }
+
+    function isRoom(room) {
+      return room.keys().hasOnly(['appData', 'updatedAt', 'updatedByDevice', 'rev'])
+        && room.keys().hasAll(['appData', 'updatedAt', 'updatedByDevice'])
+        && room.updatedAt is number
+        && room.updatedByDevice is string && room.updatedByDevice.size() <= 100
+        && (!('rev' in room) || (room.rev is int && room.rev > 0)) // app versions before 2027 don't send rev
+        && isAppData(room.appData);
+    }
+
+    function isAppData(data) {
+      return data is map
+        && data.keys().hasOnly(['players', 'games', 'gameNights', 'matches', 'scoreEntries', 'exportedAt', 'version'])
+        && isList(data.players, 1000)
+        && isList(data.games, 1000)
+        && isList(data.gameNights, 5000)
+        && isList(data.matches, 10000)
+        && isList(data.scoreEntries, 20000);
+    }
+
+    function isList(value, max) {
+      return value is list && value.size() <= max;
+    }
+
+    // A device that knows revisions must build on the latest one
+    function isNewer(next, current) {
+      return !('rev' in next) || !('rev' in current) || next.rev == current.rev + 1;
+    }
+  }
+}

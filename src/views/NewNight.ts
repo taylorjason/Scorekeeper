@@ -1,7 +1,7 @@
 import { getPlayers, getGames, createGameNight, createMatch } from '../db';
 import { navigate } from '../router';
 import { showToast } from '../toast';
-import { escHtml } from '../utils';
+import { escHtml, localDate, safeColor } from '../utils';
 import { PlayerOrderPicker } from '../player-order';
 import type { Player, Game } from '../types';
 
@@ -24,26 +24,27 @@ export class NewNight {
   private games: Game[] = [];
   private matches: MatchConfig[] = [];
   private pending: PendingMatch | null = null;
+  private active = true;
 
   async load(): Promise<void> {
     const [players, games] = await Promise.all([getPlayers(), getGames()]);
     this.players = players.filter(p => p.active);
-    this.games = games;
+    this.games = games.filter(g => !g.archived);
   }
 
   render(): string {
-    const today = new Date().toISOString().split('T')[0];
+    const today = localDate();
 
     const gameOptions = this.games.length === 0
       ? '<option value="">No games — add in Settings</option>'
-      : this.games.map(g => `<option value="${g.id}">${escHtml(g.name)}</option>`).join('');
+      : this.games.map(g => `<option value="${escHtml(g.id)}">${escHtml(g.name)}</option>`).join('');
 
     const playerCheckboxes = this.players.length === 0
       ? '<p class="text-sm text-muted">No players — add in Settings</p>'
       : this.players.map(p => `
-          <label class="checkbox-item" for="player-check-${p.id}">
-            <input type="checkbox" id="player-check-${p.id}" value="${p.id}" class="match-player-check" aria-label="${escHtml(p.displayName)}">
-            <span class="player-dot" style="background:${p.color}"></span>
+          <label class="checkbox-item" for="player-check-${escHtml(p.id)}">
+            <input type="checkbox" id="player-check-${escHtml(p.id)}" value="${escHtml(p.id)}" class="match-player-check" aria-label="${escHtml(p.displayName)}">
+            <span class="player-dot" style="background:${safeColor(p.color)}"></span>
             <span>${escHtml(p.displayName)}</span>
           </label>
         `).join('');
@@ -190,6 +191,28 @@ export class NewNight {
     this.bindRemoveButtons();
   }
 
+  /** Pick up new players and games, unless something was filled in already. */
+  async refresh(): Promise<void> {
+    if (!this.isUntouched()) return;
+    const before = this.render();
+    await this.load();
+    const container = document.getElementById('view-container');
+    if (!this.active || !container || !this.isUntouched() || this.render() === before) return;
+    container.innerHTML = this.render();
+    this.afterRender();
+  }
+
+  private isUntouched(): boolean {
+    const form = document.getElementById('new-night-form');
+    return this.matches.length === 0 && !this.pending && !form?.contains(document.activeElement)
+      && [...document.querySelectorAll<HTMLInputElement>('#night-title, #night-notes, #match-game')].every(el => el.value === '')
+      && !document.querySelector('.match-player-check:checked');
+  }
+
+  teardown(): void {
+    this.active = false;
+  }
+
   private bindRemoveButtons(): void {
     document.querySelectorAll('.remove-match-btn').forEach(btn => {
       btn.addEventListener('click', (e) => {
@@ -307,7 +330,7 @@ export class NewNight {
     try {
       const nightId = await createGameNight({
         title,
-        date: dateInput.value || new Date().toISOString().split('T')[0],
+        date: dateInput.value || localDate(),
         notes: notesInput.value.trim() || undefined,
         createdAt: Date.now(),
       });
@@ -326,7 +349,7 @@ export class NewNight {
       }
 
       showToast('Game night created!', 'success');
-      navigate('match', { id: String(matchIds[0]) });
+      if (this.active) navigate('match', { id: String(matchIds[0]) });
     } catch (err) {
       console.error('Failed to create game night:', err);
       showToast('Failed to create game night', 'error');

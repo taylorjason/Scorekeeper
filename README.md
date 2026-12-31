@@ -42,7 +42,7 @@ A mobile-first Progressive Web App for tracking board game scores, stats, and hi
 
 ### Prerequisites
 
-- Node.js 18+
+- Node.js 22.12+
 - npm 9+
 
 ### Run locally
@@ -53,6 +53,15 @@ npm run dev
 ```
 
 App runs at http://localhost:5173
+
+### Test
+
+```bash
+npm run typecheck
+npm test
+```
+
+Tests use an in-memory database and a fake Firestore, so they never touch real data. The same checks run on every pull request and before each deployment.
 
 ### Build for production
 
@@ -86,13 +95,14 @@ Then enable GitHub Pages in repository settings, pointing to the `gh-pages` bran
 
 Share scores across devices during a game night using a Room ID — no account or sign-up required.
 
-1. Open **Settings → Firebase Room**
-2. Enter any short Room ID (e.g. `friday-night`)
-3. Tap **Connect**
-4. Share the Room ID (or the generated link) with other players
-5. Everyone on the same Room ID sees score updates in real time
+1. Open **Settings → Sync**
+2. Keep the generated Room ID and tap **Connect & Sync** to create a room
+3. Share the link or QR code with the other players
+4. Everyone in the room sees score updates in real time
 
-The Room ID namespaces your data within a shared Firebase project. Firestore security rules control access.
+The Room ID is the only key to a room: anyone who has it can see and change the scores. New rooms get a long random ID. If yours is short, **Settings → Sync** offers to move everything to a new room.
+
+`firestore.rules` holds the access rules for the Firebase project. They are not deployed automatically. `npm run test:rules` tests them against the Firestore emulator, which needs Java 11 or newer.
 
 ---
 
@@ -102,13 +112,14 @@ Export your full game history to a repository as a JSON file. Useful for long-te
 
 ### Create a Personal Access Token
 
-1. GitHub → Settings → Developer settings → Personal access tokens → Tokens (classic)
-2. Generate a token with the `repo` scope
-3. Copy it immediately
+1. GitHub → Settings → Developer settings → Personal access tokens → **Fine-grained tokens**
+2. Give it access to **only** the repository for your backup
+3. Under repository permissions, set **Contents** to **Read and write**, and nothing else
+4. Copy it immediately
 
 ### Configure in the app
 
-1. Open **Settings → GitHub Sync**
+1. Open **Settings → Sync**
 2. Enter your username, repository name, PAT, file path, and branch
 3. Tap **Test** to verify the connection
 4. Tap **Push** to upload your data, or **Pull** to restore it

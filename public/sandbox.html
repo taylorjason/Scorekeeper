@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<!-- Runs code for custom stats, away from the app: src/sandbox.ts loads this page
+     in a frame without an origin of its own, so the code has no access to stored
+     data or the app, and this policy leaves it no network. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' blob:; worker-src blob:" />
+<title>Sandbox</title>
+</head>
+<body>
+<script>
+  // Opened as a normal page it would share the app's origin, so refuse to work
+  if (self.origin === 'null' && parent !== self) {
+    const worker = `
+      const run = Function;
+      const done = result => postMessage(result);
+      onmessage = ({ data }) => {
+        try {
+          const value = run('rows', data.code)(data.rows);
+          done({ json: JSON.stringify(value === undefined ? null : value) });
+        } catch (err) {
+          done({ error: String((err && err.message) || err) });
+        }
+      };`;
+    const url = URL.createObjectURL(new Blob([worker], { type: 'text/javascript' }));
+    addEventListener('message', event => {
+      if (event.source !== parent) return;
+      const { id, code, rows, timeout } = event.data;
+      let w;
+      let timer;
+      const answer = result => {
+        clearTimeout(timer);
+        if (w) w.terminate();
+        parent.postMessage({ id, ...result }, '*');
+      };
+      try {
+        w = new Worker(url);
+        w.onmessage = e => answer(e.data);
+        w.onerror = () => answer({ error: 'The code could not run' });
+        timer = setTimeout(() => answer({ error: 'The code took too long' }), timeout);
+        w.postMessage({ code, rows });
+      } catch (err) {
+        answer({ error: 'This browser cannot run custom stats safely' });
+      }
+    });
+    parent.postMessage({ ready: true }, '*');
+  }
+</script>
+</body>
+</html>

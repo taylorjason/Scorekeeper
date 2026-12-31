@@ -1,27 +1,40 @@
 import {
   getPlayers, createPlayer, updatePlayer, deletePlayer,
   getGames, createGame, updateGame, deleteGame,
-  exportAll, importAll, db
+  exportAll, importAll, clearAll
 } from '../db';
-import { importExternalGame } from '../import-game';
+import { importExternalGame, scoringQuestion } from '../import-game';
+import { updateGameWinners } from '../match-actions';
+import { lowWins } from '../ranking';
+import { showChoice } from '../dialog';
 import type { ExternalGameData } from '../import-game';
+import { importErrorMessage, validateAppData } from '../validate';
 import { getSyncConfig, saveSyncConfig, testConnection, syncToGitHub, syncFromGitHub, validateSyncConfig } from '../github';
 import {
-  getRoomConfig, saveRoomConfig, clearRoomConfig, generateRoomId,
-  buildShareableUrl, initFirebaseSync, teardownFirebaseSync,
-  isFirebaseSyncActive, pushNow, pullNow,
+  getRoomConfig, saveRoomConfig, generateRoomId, isLongRoomId, buildShareableUrl, isFirebaseSyncActive,
+  getSyncStatus, notSyncedReason, leaveRoom, resolveConflicts, startRoomSync, syncNow, SYNC_STATUS,
 } from '../firebase-sync';
+import { askSide, askToJoinRoom, askToMoveRoom } from '../room-join';
+import { getBackup, listBackups, saveBackup } from '../sync-store';
 import { SNARK_LEVELS, loadRoundCommentSettings, saveRoundCommentSettings } from '../round-comment';
 import { loadApiKey } from '../custom-stats';
 import { getVoices, speak, speechSupported } from '../speech';
+import { parseExpression } from '../expression';
 import { showToast } from '../toast';
-import { escHtml } from '../utils';
+import { IS_PREVIEW } from '../storage';
+import { getTheme, setTheme } from '../theme';
+import { escHtml, initial, localDate, safeColor } from '../utils';
 import { PLAYER_COLORS } from '../constants';
-import type { Player, Game, SyncConfig, FirebaseRoomConfig } from '../types';
+import type { Player, Game, ScoringMode, SyncConfig, FirebaseRoomConfig } from '../types';
 import {
   loadFieldConfig, saveFieldConfig, BUILTIN_FIELDS,
 } from '../query-engine';
 import type { FieldConfig } from '../query-engine';
+
+const TOKEN_HINT: Record<SyncConfig['provider'], string> = {
+  github: 'Use a fine-grained token for this one repository, with <strong>Contents: Read and write</strong> and nothing else',
+  gitea: 'Settings → Applications → Generate Token (needs repository read/write)',
+};
 
 export class Settings {
   private players: Player[] = [];
@@ -32,6 +45,7 @@ export class Settings {
   private editingGameId: number | null = null;
   private activeTab: 'players' | 'games' | 'comments' | 'sync' | 'data' | 'stats' = 'players';
   private fieldConfig: FieldConfig = loadFieldConfig();
+  private active = true;
 
   async load(): Promise<void> {
     const [players, games] = await Promise.all([getPlayers(), getGames()]);
@@ -48,8 +62,7 @@ export class Settings {
   }
 
   render(): string {
-    const theme = document.documentElement.getAttribute('data-theme') ?? 'dark';
-    const isDark = theme !== 'light';
+    const isDark = getTheme() === 'dark';
     const t = this.activeTab;
     const panel = (id: typeof t) => id === t ? '' : 'style="display:none"';
 
@@ -96,9 +109,8 @@ export class Settings {
           <section class="settings-section" aria-labelledby="live-sync-heading">
             <h2 class="settings-section-title" id="live-sync-heading">
               <span>⚡</span> Live Sync
-              ${isFirebaseSyncActive() ? '<span class="sync-live-badge">● Live</span>' : ''}
             </h2>
-            ${this.renderFirebaseSection()}
+            <div id="fb-section">${this.renderFirebaseSection()}</div>
           </section>
 
           <section class="settings-section" aria-labelledby="git-sync-heading">
@@ -144,12 +156,10 @@ export class Settings {
                     ${this.syncConfig?.provider === 'gitea' ? 'API Key' : 'Personal Access Token'}
                   </label>
                   <input class="form-input" type="password" id="sync-pat"
-                    placeholder="${this.syncConfig?.provider === 'gitea' ? 'your-api-key' : 'ghp_xxxxxxxxxxxxxxxxxxxx'}"
-                    autocomplete="off" value="${this.syncConfig ? escHtml(this.syncConfig.pat) : ''}" />
+                    placeholder="${this.tokenPlaceholder(this.syncConfig?.provider ?? 'github', !!this.syncConfig?.pat)}"
+                    autocomplete="off" />
                   <span class="form-hint" id="sync-pat-hint">
-                    ${this.syncConfig?.provider === 'gitea'
-                      ? 'Settings → Applications → Generate Token (needs repository read/write)'
-                      : 'Needs <code>repo</code> scope'}
+                    ${TOKEN_HINT[this.syncConfig?.provider ?? 'github']}
                   </span>
                 </div>
                 <div class="form-row">
@@ -194,6 +204,12 @@ export class Settings {
             </div>
           </section>
 
+          <section class="settings-section" aria-labelledby="backups-heading">
+            <h2 class="settings-section-title" id="backups-heading"><span>🛟</span> Backups on This Device</h2>
+            <p class="text-sm text-muted mb-2">Saved before something replaces your data. The newest 10 are kept.</p>
+            <div class="card" id="backups-list"></div>
+          </section>
+
           <section class="settings-section" aria-labelledby="appearance-heading">
             <h2 class="settings-section-title" id="appearance-heading"><span>🎨</span> Appearance</h2>
             <div class="card">
@@ -203,7 +219,7 @@ export class Settings {
                   <div class="text-sm text-muted">Use dark theme</div>
                 </div>
                 <label class="toggle" aria-label="Toggle dark mode">
-                  <input type="checkbox" id="theme-toggle" ${isDark ? 'checked' : ''} role="switch" aria-checked="${isDark}" />
+                  <input type="checkbox" id="dark-mode-switch" ${isDark ? 'checked' : ''} role="switch" aria-checked="${isDark}" />
                   <span class="toggle-slider"></span>
                 </label>
               </div>
@@ -266,8 +282,9 @@ export class Settings {
     const customRows = cfg.customFields.map(cf => `
       <div class="sf-row sf-custom-row">
         <span class="sf-label">${escHtml(cf.label)}</span>
-        <span class="sf-type-pill">${cf.type}</span>
+        <span class="sf-type-pill">${escHtml(cf.type)}</span>
         <code class="sf-expr text-muted">${escHtml(cf.expression)}</code>
+        ${this.expressionProblem(cf.expression) ? `<span class="text-xs" style="color:var(--danger)">Doesn't work any more, please edit it: ${escHtml(this.expressionProblem(cf.expression))}</span>` : ''}
         <div class="sf-reorder">
           <button class="btn btn-sm btn-secondary sf-edit-custom" data-custom-id="${escHtml(cf.id)}" style="font-size:0.75rem;padding:2px 8px">Edit</button>
           <button class="btn btn-sm btn-danger sf-del-custom" data-custom-id="${escHtml(cf.id)}" style="font-size:0.75rem;padding:2px 8px">✕</button>
@@ -285,7 +302,7 @@ export class Settings {
 
       <section class="settings-section" aria-labelledby="sf-custom-heading">
         <h2 class="settings-section-title" id="sf-custom-heading"><span>✨</span> Custom Fields</h2>
-        <p class="text-sm text-muted mb-2">Write a JavaScript expression using the <code>row</code> variable to create any derived field.
+        <p class="text-sm text-muted mb-2">Write an expression using <code>row</code> to create a derived field.
           E.g. <code>row.playerCount > 3</code> (boolean) or <code>row.matchIndexInNight + 1</code> (number).</p>
         <div class="card sf-list mb-2" id="sf-custom-list">
           ${customRows || '<p class="text-sm text-muted" style="padding:0.5rem 0">No custom fields yet.</p>'}
@@ -310,7 +327,7 @@ export class Settings {
               </select>
             </div>
             <div class="form-group">
-              <label class="form-label" for="sf-cf-expr">Expression <span class="text-muted">(JS, variable: <code>row</code>)</span></label>
+              <label class="form-label" for="sf-cf-expr">Expression <span class="text-muted">(compare, calculate, <code>&amp;&amp;</code>, <code>||</code>, <code>?:</code>, <code>.includes()</code>, <code>Math.round()</code>)</span></label>
               <textarea class="form-input" id="sf-cf-expr" rows="3"
                 placeholder="row.playerCount > 3"
                 style="font-family:monospace;font-size:0.85rem;resize:vertical"></textarea>
@@ -329,6 +346,14 @@ export class Settings {
   }
 
   private renderFirebaseSection(): string {
+    if (IS_PREVIEW) {
+      return `
+        <div class="alert alert-info mb-3">
+          <span>ℹ️</span>
+          <span>Room sync is off in this preview, so it can't change a real room.</span>
+        </div>`;
+    }
+
     const cfg = this.roomConfig;
     const active = isFirebaseSyncActive();
 
@@ -339,10 +364,19 @@ export class Settings {
           <div class="toggle-row mb-3">
             <div>
               <div class="font-semibold">Room ID</div>
-              <div class="text-sm text-muted font-mono">${escHtml(cfg.roomId)}</div>
+              <div class="text-sm text-muted font-mono" style="overflow-wrap:anywhere">${escHtml(cfg.roomId)}</div>
             </div>
-            <span class="badge badge-success">Connected</span>
+            ${this.renderSyncBadge()}
           </div>
+          ${this.renderSyncProblem()}
+          ${isLongRoomId(cfg.roomId) ? '' : `
+          <div class="alert alert-warning mb-3">
+            <span>🔑</span>
+            <div>
+              <div>This room has a short ID, which others could guess. A new room keeps all your data.</div>
+              <button class="btn btn-secondary btn-sm mt-2" id="fb-move-btn" type="button">Move to a new room…</button>
+            </div>
+          </div>`}
 
           <div class="text-sm text-muted mb-3">
             Last sync: <strong id="fb-last-sync">${this.formatTimestamp(cfg.lastSync)}</strong>
@@ -355,7 +389,7 @@ export class Settings {
                 readonly value="${escHtml(shareUrl)}" aria-label="Shareable room link" />
               <button class="btn btn-secondary" id="fb-copy-url-btn" type="button">Copy</button>
             </div>
-            <span class="form-hint">Anyone who opens this link joins your room automatically.</span>
+            <span class="form-hint">Anyone who opens this link can join your room.</span>
           </div>
 
           <div id="fb-qr-container" class="mb-3" style="text-align:center"></div>
@@ -363,10 +397,7 @@ export class Settings {
             Show QR Code
           </button>
 
-          <div class="btn-group mb-2">
-            <button class="btn btn-primary flex-1" id="fb-push-btn" type="button">↑ Push Now</button>
-            <button class="btn btn-secondary flex-1" id="fb-pull-btn" type="button">↓ Pull Now</button>
-          </div>
+          <button class="btn btn-primary btn-full mb-2" id="fb-sync-btn" type="button">Sync Now</button>
           <button class="btn btn-danger btn-full" id="fb-disconnect-btn" type="button">
             Disconnect
           </button>
@@ -390,10 +421,10 @@ export class Settings {
             <div class="input-group">
               <input class="form-input font-mono" type="text" id="fb-room-id"
                 value="${escHtml(pendingRoomId)}" autocomplete="off"
-                placeholder="Enter a room ID or generate one" />
+                placeholder="Room ID" />
               <button class="btn btn-secondary" type="button" id="fb-new-room-btn">New</button>
             </div>
-            <span class="form-hint">Share this ID with friends so you all sync to the same room.</span>
+            <span class="form-hint">Keep this ID to create a new room, or enter the one a friend shared with you. The ID is the key to the room, so only give it to people you trust.</span>
           </div>
           <button class="btn btn-primary btn-full" type="submit" id="fb-connect-btn">
             Connect &amp; Sync
@@ -403,29 +434,74 @@ export class Settings {
     `;
   }
 
-  private renderPlayersList(): string {
-    if (this.players.length === 0) {
-      return `<p class="text-sm text-muted">No players yet. Add one below.</p>`;
+  private renderSyncBadge(): string {
+    switch (getSyncStatus().state) {
+      case 'synced': return '<span class="badge badge-success">● Live</span>';
+      case 'connecting': return '<span class="badge badge-muted">Connecting…</span>';
+      case 'pending': return '<span class="badge badge-muted">Syncing…</span>';
+      default: return '<span class="badge badge-warning">Not synced</span>';
     }
-    return this.players.map(p => `
-      <div class="player-list-item" data-player-id="${p.id}">
-        <div class="player-avatar player-avatar-sm" style="background:${p.color}">
-          ${p.displayName.charAt(0).toUpperCase()}
+  }
+
+  private renderSyncProblem(): string {
+    const reason = notSyncedReason();
+    if (!reason) return '';
+    const { state } = getSyncStatus();
+    const action = state === 'conflict' ? 'Choose…' : state === 'missing' ? 'Create the room again…' : '';
+    return `
+      <div class="alert alert-warning mb-3">
+        <span>⚠️</span>
+        <div>
+          <div>${escHtml(reason)} Changes made here are kept on this device.</div>
+          ${action ? `<button class="btn btn-secondary btn-sm mt-2" id="fb-fix-btn" type="button">${action}</button>` : ''}
+        </div>
+      </div>`;
+  }
+
+  private renderPlayersList(): string {
+    const shown = this.players.filter(p => !p.archived);
+    if (shown.length === 0) return this.emptyList('players') + this.renderArchived('player');
+    return shown.map(p => `
+      <div class="player-list-item" data-player-id="${escHtml(p.id)}">
+        <div class="player-avatar player-avatar-sm" style="background:${safeColor(p.color)}">
+          ${initial(p.displayName)}
         </div>
         <div class="flex-1">
           <div class="font-semibold text-sm">${escHtml(p.displayName)}</div>
           <div class="text-xs text-muted">${p.active ? 'Active' : 'Inactive'}</div>
         </div>
         <div class="actions">
-          <button class="btn btn-icon btn-sm edit-player-btn" data-player-id="${p.id}" aria-label="Edit ${escHtml(p.displayName)}">
+          <button class="btn btn-icon btn-sm edit-player-btn" data-player-id="${escHtml(p.id)}" aria-label="Edit ${escHtml(p.displayName)}">
             ✏️
           </button>
-          <button class="btn btn-icon btn-sm delete-player-btn" data-player-id="${p.id}" aria-label="Delete ${escHtml(p.displayName)}">
+          <button class="btn btn-icon btn-sm delete-player-btn" data-player-id="${escHtml(p.id)}" aria-label="Delete ${escHtml(p.displayName)}">
             🗑️
           </button>
         </div>
       </div>
-    `).join('');
+    `).join('') + this.renderArchived('player');
+  }
+
+  private emptyList(what: string): string {
+    return `<p class="text-sm text-muted">No ${what} yet. Add one below.</p>`;
+  }
+
+  /** Deleted players or games that old matches still show. */
+  private renderArchived(kind: 'player' | 'game'): string {
+    const rows = kind === 'player'
+      ? this.players.filter(p => p.archived).map(p => ({ id: p.id, name: p.displayName }))
+      : this.games.filter(g => g.archived).map(g => ({ id: g.id, name: g.name }));
+    if (rows.length === 0) return '';
+    return `
+      <details class="mt-2">
+        <summary class="text-sm text-muted" style="cursor:pointer">Deleted, still shown in old matches (${rows.length})</summary>
+        ${rows.map(r => `
+          <div class="flex items-center gap-2" style="padding:0.4rem 0">
+            <span class="text-sm flex-1">${escHtml(r.name)}</span>
+            <button type="button" class="btn btn-secondary btn-sm restore-${kind}-btn" data-id="${escHtml(r.id)}"
+              aria-label="Restore ${escHtml(r.name)}">Restore</button>
+          </div>`).join('')}
+      </details>`;
   }
 
   private renderPlayerForm(player?: Player): string {
@@ -441,7 +517,7 @@ export class Settings {
 
     return `
       <form id="player-form" novalidate>
-        <input type="hidden" id="player-editing-id" value="${player?.id ?? ''}" />
+        <input type="hidden" id="player-editing-id" value="${escHtml(player?.id ?? '')}" />
         <div class="form-group">
           <label class="form-label" for="player-name">Name <span aria-hidden="true">*</span></label>
           <input class="form-input" type="text" id="player-name" placeholder="e.g. Alice"
@@ -450,7 +526,7 @@ export class Settings {
         </div>
         <div class="form-group">
           <label class="form-label">Color</label>
-          <input type="hidden" id="player-color" value="${selectedColor}" />
+          <input type="hidden" id="player-color" value="${safeColor(selectedColor)}" />
           <div class="color-options" role="listbox" aria-label="Player color">
             ${colorSwatches}
           </div>
@@ -472,26 +548,25 @@ export class Settings {
   }
 
   private renderGamesList(): string {
-    if (this.games.length === 0) {
-      return `<p class="text-sm text-muted">No games yet. Add one below.</p>`;
-    }
-    return this.games.map(g => `
-      <div class="game-list-item" data-game-id="${g.id}">
+    const shown = this.games.filter(g => !g.archived);
+    if (shown.length === 0) return this.emptyList('games') + this.renderArchived('game');
+    return shown.map(g => `
+      <div class="game-list-item" data-game-id="${escHtml(g.id)}">
         <span style="font-size:1.25rem">🎯</span>
         <div class="flex-1">
           <div class="font-semibold text-sm">${escHtml(g.name)}</div>
-          <div class="text-xs text-muted">${g.scoringMode} scoring${g.roundLabels?.length ? ` · ${g.roundLabels.length} round labels` : ''}${g.rules ? ' · ' + escHtml(g.rules.substring(0, 40)) : ''}</div>
+          <div class="text-xs text-muted">${escHtml(g.scoringMode)} scoring${g.roundLabels?.length ? ` · ${g.roundLabels.length} round labels` : ''}${g.rules ? ' · ' + escHtml(g.rules.substring(0, 40)) : ''}</div>
         </div>
         <div class="actions">
-          <button class="btn btn-icon btn-sm edit-game-btn" data-game-id="${g.id}" aria-label="Edit ${escHtml(g.name)}">
+          <button class="btn btn-icon btn-sm edit-game-btn" data-game-id="${escHtml(g.id)}" aria-label="Edit ${escHtml(g.name)}">
             ✏️
           </button>
-          <button class="btn btn-icon btn-sm delete-game-btn" data-game-id="${g.id}" aria-label="Delete ${escHtml(g.name)}">
+          <button class="btn btn-icon btn-sm delete-game-btn" data-game-id="${escHtml(g.id)}" aria-label="Delete ${escHtml(g.name)}">
             🗑️
           </button>
         </div>
       </div>
-    `).join('');
+    `).join('') + this.renderArchived('game');
   }
 
   private renderGameForm(game?: Game): string {
@@ -503,7 +578,7 @@ export class Settings {
 
     return `
       <form id="game-form" novalidate>
-        <input type="hidden" id="game-editing-id" value="${game?.id ?? ''}" />
+        <input type="hidden" id="game-editing-id" value="${escHtml(game?.id ?? '')}" />
         <div class="form-group">
           <label class="form-label" for="game-name">Game Name <span aria-hidden="true">*</span></label>
           <input class="form-input" type="text" id="game-name" placeholder="e.g. Five Crowns"
@@ -536,7 +611,7 @@ export class Settings {
         <div class="form-group">
           <label class="form-label" for="game-target">Target Score (optional)</label>
           <input class="form-input" type="number" id="game-target"
-            placeholder="e.g. 10" value="${target}" min="1" />
+            placeholder="e.g. 10" value="${escHtml(target)}" min="1" />
           <span class="form-hint">Win condition score, if applicable</span>
         </div>
         <div class="btn-group">
@@ -682,6 +757,8 @@ export class Settings {
   }
 
   afterRender(): void {
+    window.addEventListener(SYNC_STATUS, this.onSyncStatus); // adding it twice has no effect
+    void this.renderBackups();
     this.bindCommentsSection();
     document.querySelectorAll<HTMLButtonElement>('[data-settings-tab]').forEach(btn => {
       btn.addEventListener('click', () => {
@@ -751,6 +828,8 @@ export class Settings {
     document.querySelectorAll<HTMLButtonElement>('.sf-del-custom').forEach(btn => {
       btn.addEventListener('click', () => {
         const id = btn.dataset['customId']!;
+        const field = this.fieldConfig.customFields.find(cf => cf.id === id);
+        if (!field || !confirm(`Delete the custom field "${field.label}"?`)) return;
         this.fieldConfig.customFields = this.fieldConfig.customFields.filter(cf => cf.id !== id);
         saveFieldConfig(this.fieldConfig);
         this._refreshStatsTab();
@@ -785,16 +864,15 @@ export class Settings {
       const resultEl = document.getElementById('sf-cf-test-result');
       if (!resultEl) return;
       try {
-        // eslint-disable-next-line no-new-func
-        const fn = new Function('row', `"use strict"; return (${expr});`);
+        const fn = parseExpression(expr);
         const sampleRow = { playerCount: 4, matchIndexInNight: 0, dayOfWeek: 5, month: 6, year: 2025,
           quarter: 2, isWinner: true, isFirstOut: false, roundNumber: 3, value: 42,
           scoringMode: 'high', gameName: 'Catan', playerName: 'Player', nightDate: '2025-06-01',
           matchPlayerIds: [1, 2, 3, 4] };
         const result = fn(sampleRow);
-        resultEl.innerHTML = `<span style="color:var(--success)">✓ Result on sample row: <strong>${JSON.stringify(result)}</strong></span>`;
+        resultEl.innerHTML = `<span style="color:var(--success)">✓ Result on sample row: <strong>${escHtml(JSON.stringify(result))}</strong></span>`;
       } catch (e) {
-        resultEl.innerHTML = `<span style="color:var(--danger)">✗ Error: ${escHtml(String(e))}</span>`;
+        resultEl.innerHTML = `<span style="color:var(--danger)">✗ ${escHtml(e instanceof Error ? e.message : e)}</span>`;
       }
     });
 
@@ -805,6 +883,8 @@ export class Settings {
       const expr  = (document.getElementById('sf-cf-expr')  as HTMLTextAreaElement)?.value.trim() ?? '';
       if (!label) { showToast('Enter a field name', 'error'); return; }
       if (!expr)  { showToast('Enter an expression', 'error'); return; }
+      const problem = this.expressionProblem(expr);
+      if (problem) { showToast(problem, 'error'); return; }
 
       const key = 'custom_' + label.toLowerCase().replace(/[^a-z0-9]+/g, '_').slice(0, 30);
 
@@ -820,6 +900,11 @@ export class Settings {
       this._editingCustomId = null;
       this._refreshStatsTab();
     });
+  }
+
+  private expressionProblem(expression: string): string | null {
+    try { parseExpression(expression); return null; }
+    catch (err) { return err instanceof Error ? err.message : String(err); }
   }
 
   private _showCustomEditor(label: string, type: string, expr: string): void {
@@ -886,41 +971,37 @@ export class Settings {
         }
       });
 
-      document.getElementById('fb-push-btn')?.addEventListener('click', async () => {
-        const btn = document.getElementById('fb-push-btn') as HTMLButtonElement;
-        btn.disabled = true; btn.textContent = 'Pushing…';
-        try {
-          const result = await pushNow();
-          showToast(result.message, result.ok ? 'success' : 'error');
-          if (result.ok) {
-            this.roomConfig = getRoomConfig();
-            const timeEl = document.getElementById('fb-last-sync');
-            if (timeEl) timeEl.textContent = this.formatTimestamp(this.roomConfig?.lastSync);
-          }
-        } finally { btn.disabled = false; btn.textContent = '↑ Push Now'; }
+      document.getElementById('fb-sync-btn')?.addEventListener('click', async () => {
+        const btn = document.getElementById('fb-sync-btn') as HTMLButtonElement;
+        btn.disabled = true; btn.textContent = 'Syncing…';
+        const result = await syncNow();
+        showToast(result.message, result.ok ? 'success' : 'error');
+        this.refreshFirebaseSection();
       });
 
-      document.getElementById('fb-pull-btn')?.addEventListener('click', async () => {
-        const btn = document.getElementById('fb-pull-btn') as HTMLButtonElement;
-        btn.disabled = true; btn.textContent = 'Pulling…';
-        try {
-          const result = await pullNow();
-          showToast(result.message, result.ok ? 'success' : 'error');
-          if (result.ok) {
-            this.roomConfig = getRoomConfig();
-            const timeEl = document.getElementById('fb-last-sync');
-            if (timeEl) timeEl.textContent = this.formatTimestamp(this.roomConfig?.lastSync);
+      document.getElementById('fb-fix-btn')?.addEventListener('click', async () => {
+        const status = getSyncStatus();
+        if (status.state === 'conflict') {
+          const side = await askSide(status.conflicts);
+          if (side) await resolveConflicts(side);
+        } else {
+          leaveRoom();
+          if (!await askToJoinRoom(cfg.roomId)) { // back to waiting for the room
+            saveRoomConfig(cfg);
+            startRoomSync();
           }
-        } finally { btn.disabled = false; btn.textContent = '↓ Pull Now'; }
+          this.refreshFirebaseSection();
+        }
+      });
+
+      document.getElementById('fb-move-btn')?.addEventListener('click', async () => {
+        if (await askToMoveRoom()) this.refreshFirebaseSection();
       });
 
       document.getElementById('fb-disconnect-btn')?.addEventListener('click', () => {
         if (!confirm('Disconnect from live sync? Local data is kept, sync stops.')) return;
-        teardownFirebaseSync();
-        clearRoomConfig();
-        this.roomConfig = null;
-        const container = document.getElementById('view-container');
-        if (container) { container.innerHTML = this.render(); this.afterRender(); }
+        leaveRoom();
+        this.refreshFirebaseSection();
         showToast('Disconnected from live sync', 'info');
       });
 
@@ -946,35 +1027,69 @@ export class Settings {
         return;
       }
 
-      const config: FirebaseRoomConfig = { roomId };
-      saveRoomConfig(config);
-      this.roomConfig = config;
-
       const btn = document.getElementById('fb-connect-btn') as HTMLButtonElement;
       btn.disabled = true; btn.textContent = 'Connecting…';
-
-      try {
-        const result = await initFirebaseSync(config, () => {
-          // Remote update: reload this settings view
-          const container = document.getElementById('view-container');
-          if (container) { container.innerHTML = this.render(); this.afterRender(); }
-        });
-
-        if (result.ok) {
-          showToast(result.message, 'success');
-          this.roomConfig = getRoomConfig();
-          const container = document.getElementById('view-container');
-          if (container) { container.innerHTML = this.render(); this.afterRender(); }
-        } else {
-          showToast(result.message, 'error');
-          btn.disabled = false; btn.textContent = 'Connect & Sync';
-        }
-      } catch (err) {
-        showToast(`Connection error: ${err instanceof Error ? err.message : String(err)}`, 'error');
+      if (await askToJoinRoom(roomId)) {
+        await this.load();
+        this.reRender();
+      } else {
         btn.disabled = false; btn.textContent = 'Connect & Sync';
       }
     });
   }
+
+  private reRender(): void {
+    if (!this.active) return;
+    const container = document.getElementById('view-container');
+    if (!container) return;
+    container.innerHTML = this.render();
+    this.afterRender();
+  }
+
+  /** Redraw only the room section, so nothing typed elsewhere is lost. */
+  private refreshFirebaseSection = (): void => {
+    const section = document.getElementById('fb-section');
+    if (!section) return;
+    this.roomConfig = getRoomConfig();
+    section.innerHTML = this.renderFirebaseSection();
+    this.bindFirebaseSection();
+  };
+
+  /** Redraw the player and game lists. The forms keep what was typed. */
+  private redrawLists(): void {
+    const playersEl = document.getElementById('players-list');
+    if (playersEl) playersEl.innerHTML = this.renderPlayersList();
+    const gamesEl = document.getElementById('games-list');
+    if (gamesEl) gamesEl.innerHTML = this.renderGamesList();
+    this.bindPlayerList();
+    this.bindGameList();
+    const onRestore = (kind: string, restore: (id: number) => Promise<void>): void =>
+      document.querySelectorAll<HTMLButtonElement>(`.restore-${kind}-btn`).forEach(btn =>
+        btn.addEventListener('click', async () => {
+          await restore(Number(btn.dataset['id']));
+          await this.refresh();
+        }));
+    onRestore('player', id => updatePlayer(id, { archived: undefined, active: true }));
+    onRestore('game', id => updateGame(id, { archived: undefined }));
+  }
+
+  async refresh(): Promise<void> {
+    const [players, games] = await Promise.all([getPlayers(), getGames()]);
+    if (!this.active) return;
+    this.players = players;
+    this.games = games;
+    this.redrawLists();
+  }
+
+  teardown(): void {
+    this.active = false;
+    window.removeEventListener(SYNC_STATUS, this.onSyncStatus);
+  }
+
+  /** Redraw the room section while connected; without a room it is a form. */
+  private onSyncStatus = (): void => {
+    if (isFirebaseSyncActive()) this.refreshFirebaseSection();
+  };
 
   private bindColorSwatches(): void {
     document.querySelectorAll<HTMLElement>('.color-swatch').forEach(swatch => {
@@ -1000,6 +1115,11 @@ export class Settings {
   }
 
   private bindPlayerForm(): void {
+    this.bindPlayerList();
+    this.bindPlayerFormSubmit();
+  }
+
+  private bindPlayerList(): void {
     // Edit buttons
     document.querySelectorAll('.edit-player-btn').forEach(btn => {
       btn.addEventListener('click', (e) => {
@@ -1032,21 +1152,16 @@ export class Settings {
         const pid = parseInt((e.currentTarget as HTMLElement).dataset['playerId'] ?? '', 10);
         const player = this.players.find(p => p.id === pid);
         if (!player) return;
-        if (!confirm(`Delete player "${player.displayName}"? This will not affect existing match records.`)) return;
+        if (!confirm(`Delete player "${player.displayName}"? Matches they played keep their name and scores.`)) return;
         try {
-          await deletePlayer(pid);
-          this.players = this.players.filter(p => p.id !== pid);
-          const listEl = document.getElementById('players-list');
-          if (listEl) listEl.innerHTML = this.renderPlayersList();
-          this.bindPlayerForm();
-          showToast('Player deleted', 'info');
+          const result = await deletePlayer(pid);
+          await this.refresh();
+          showToast(result === 'archived' ? 'Player deleted. Old matches still show them.' : 'Player deleted', 'info');
         } catch {
           showToast('Failed to delete player', 'error');
         }
       });
     });
-
-    this.bindPlayerFormSubmit();
   }
 
   private bindPlayerFormSubmit(): void {
@@ -1073,6 +1188,9 @@ export class Settings {
         return;
       }
       if (nameError) nameError.textContent = '';
+      const saveBtn = document.getElementById('save-player-btn') as HTMLButtonElement;
+      if (saveBtn.disabled) return;
+      saveBtn.disabled = true; // a second tap must not save again
 
       const playerData = {
         displayName: name,
@@ -1096,23 +1214,26 @@ export class Settings {
 
         this.players = await getPlayers();
         this.editingPlayerId = null;
-        const listEl = document.getElementById('players-list');
-        if (listEl) listEl.innerHTML = this.renderPlayersList();
+        this.redrawLists();
         const container = document.getElementById('add-player-form-container');
         if (container) {
           container.innerHTML = `<h3 class="card-title mb-3">Add Player</h3>${this.renderPlayerForm()}`;
         }
-        this.bindColorSwatches();
         this.bindPlayerFormSubmit();
-        this.bindPlayerForm();
       } catch (err) {
         console.error(err);
+        saveBtn.disabled = false;
         showToast('Failed to save player', 'error');
       }
     });
   }
 
   private bindGameForm(): void {
+    this.bindGameList();
+    this.bindGameFormSubmit();
+  }
+
+  private bindGameList(): void {
     document.querySelectorAll('.edit-game-btn').forEach(btn => {
       btn.addEventListener('click', (e) => {
         const gid = parseInt((e.currentTarget as HTMLElement).dataset['gameId'] ?? '', 10);
@@ -1137,21 +1258,16 @@ export class Settings {
         const gid = parseInt((e.currentTarget as HTMLElement).dataset['gameId'] ?? '', 10);
         const game = this.games.find(g => g.id === gid);
         if (!game) return;
-        if (!confirm(`Delete game "${game.name}"? This will not affect existing match records.`)) return;
+        if (!confirm(`Delete game "${game.name}"? Matches of this game are kept.`)) return;
         try {
-          await deleteGame(gid);
-          this.games = this.games.filter(g => g.id !== gid);
-          const listEl = document.getElementById('games-list');
-          if (listEl) listEl.innerHTML = this.renderGamesList();
-          this.bindGameForm();
-          showToast('Game deleted', 'info');
+          const result = await deleteGame(gid);
+          await this.refresh();
+          showToast(result === 'archived' ? 'Game deleted. Old matches still show it.' : 'Game deleted', 'info');
         } catch {
           showToast('Failed to delete game', 'error');
         }
       });
     });
-
-    this.bindGameFormSubmit();
   }
 
   private bindGameFormSubmit(): void {
@@ -1176,6 +1292,9 @@ export class Settings {
         return;
       }
       if (nameError) nameError.textContent = '';
+      const saveBtn = document.getElementById('save-game-btn') as HTMLButtonElement;
+      if (saveBtn.disabled) return;
+      saveBtn.disabled = true; // a second tap must not save again
 
       const roundLabels = labelsInput.value
         .split('\n')
@@ -1200,6 +1319,8 @@ export class Settings {
             targetScore: gameData.targetScore,
             roundLabels: gameData.roundLabels,
           });
+          const before = this.games.find(g => g.id === parseInt(editingId, 10));
+          if (before?.scoringMode !== gameData.scoringMode) await updateGameWinners(parseInt(editingId, 10));
           showToast('Game updated', 'success');
         } else {
           await createGame(gameData);
@@ -1208,16 +1329,15 @@ export class Settings {
 
         this.games = await getGames();
         this.editingGameId = null;
-        const listEl = document.getElementById('games-list');
-        if (listEl) listEl.innerHTML = this.renderGamesList();
+        this.redrawLists();
         const container = document.getElementById('add-game-form-container');
         if (container) {
           container.innerHTML = `<h3 class="card-title mb-3">Add Game</h3>${this.renderGameForm()}`;
         }
         this.bindGameFormSubmit();
-        this.bindGameForm();
       } catch (err) {
         console.error(err);
+        saveBtn.disabled = false;
         showToast('Failed to save game', 'error');
       }
     });
@@ -1247,11 +1367,26 @@ export class Settings {
       const patInput = document.getElementById('sync-pat') as HTMLInputElement | null;
       const patHint  = document.getElementById('sync-pat-hint');
       if (patLabel) patLabel.textContent = p === 'gitea' ? 'API Key' : 'Personal Access Token';
-      if (patInput) patInput.placeholder = p === 'gitea' ? 'your-api-key' : 'ghp_xxxxxxxxxxxxxxxxxxxx';
-      if (patHint)  patHint.innerHTML = p === 'gitea'
-        ? 'Settings → Applications → Generate Token (needs repository read/write)'
-        : 'Needs <code>repo</code> scope';
+      if (patInput) {
+        patInput.value = '';
+        patInput.placeholder = this.tokenPlaceholder(p, !!savedToken());
+      }
+      if (patHint)  patHint.innerHTML = TOKEN_HINT[p];
     };
+
+    const baseUrl = (): string | undefined => activeProvider === 'gitea'
+      ? (document.getElementById('sync-baseurl') as HTMLInputElement).value.trim().replace(/\/+$/, '')
+      : undefined;
+    /** The saved token, only while the form still points at the server it was saved for. */
+    const savedToken = (): string => {
+      const saved = this.syncConfig;
+      return saved && saved.provider === activeProvider && (saved.baseUrl || undefined) === (baseUrl() || undefined) ? saved.pat : '';
+    };
+    document.getElementById('sync-baseurl')?.addEventListener('change', () => {
+      const patInput = document.getElementById('sync-pat') as HTMLInputElement;
+      patInput.value = '';
+      patInput.placeholder = this.tokenPlaceholder(activeProvider, !!savedToken());
+    });
 
     document.querySelectorAll<HTMLButtonElement>('.provider-btn[data-provider]').forEach(btn => {
       btn.addEventListener('click', () => {
@@ -1261,12 +1396,10 @@ export class Settings {
 
     const getFormConfig = (): SyncConfig => ({
       provider: activeProvider,
-      baseUrl: activeProvider === 'gitea'
-        ? (document.getElementById('sync-baseurl') as HTMLInputElement).value.trim().replace(/\/+$/, '')
-        : undefined,
+      baseUrl: baseUrl(),
       username: (document.getElementById('sync-username') as HTMLInputElement).value.trim(),
       repo:     (document.getElementById('sync-repo')     as HTMLInputElement).value.trim(),
-      pat:      (document.getElementById('sync-pat')      as HTMLInputElement).value.trim(),
+      pat:      (document.getElementById('sync-pat')      as HTMLInputElement).value.trim() || savedToken(),
       filePath: (document.getElementById('sync-filepath') as HTMLInputElement).value.trim() || 'scorekeeper.json',
       branch:   (document.getElementById('sync-branch')   as HTMLInputElement).value.trim() || 'main',
       lastSync: this.syncConfig?.lastSync,
@@ -1299,7 +1432,10 @@ export class Settings {
       try {
         saveSyncConfig(config);
         this.syncConfig = config;
-        const result = await syncToGitHub(config);
+        const result = await syncToGitHub(config, async () =>
+          await showChoice('Replace the backup there?', 'It holds a version this device has not seen, perhaps from another device. Pull it first if you want to keep it.', [
+            { id: 'replace', label: 'Replace it with my data', kind: 'danger' },
+          ]) === 'replace');
         showToast(result.message, result.ok ? 'success' : 'error');
         if (result.ok) {
           this.syncConfig = getSyncConfig();
@@ -1319,7 +1455,7 @@ export class Settings {
         this.syncConfig = config;
         const label = config.provider === 'gitea' ? 'Gitea' : 'GitHub';
         const result = await syncFromGitHub(config, async () =>
-          confirm(`Local data exists. Overwrite with ${label} data? This cannot be undone.`)
+          confirm(`Local data exists. Overwrite with ${label} data${isFirebaseSyncActive() ? ', for everyone in your room' : ''}?`)
         );
         showToast(result.message, result.ok ? 'success' : 'error');
         if (result.ok) {
@@ -1327,15 +1463,55 @@ export class Settings {
           const timeEl = document.getElementById('last-sync-time');
           if (timeEl) timeEl.textContent = this.formatTimestamp(this.syncConfig?.lastSync);
           await this.load();
-          const playersEl = document.getElementById('players-list');
-          if (playersEl) playersEl.innerHTML = this.renderPlayersList();
-          const gamesEl = document.getElementById('games-list');
-          if (gamesEl) gamesEl.innerHTML = this.renderGamesList();
-          this.bindPlayerForm();
-          this.bindGameForm();
+          this.redrawLists();
         }
       } finally { btn.disabled = false; btn.textContent = '↓ Pull'; }
     });
+  }
+
+  /** The saved token is never written into the page. */
+  private tokenPlaceholder(provider: SyncConfig['provider'], saved: boolean): string {
+    if (saved) return 'Saved. Leave empty to keep it';
+    return provider === 'gitea' ? 'your-api-key' : 'github_pat_…';
+  }
+
+  private async renderBackups(): Promise<void> {
+    const backups = await listBackups();
+    const list = document.getElementById('backups-list');
+    if (!list) return;
+    list.innerHTML = backups.length === 0
+      ? '<p class="text-sm text-muted">No backups yet.</p>'
+      : backups.map(b => `
+        <div class="flex items-center gap-3" style="padding:0.5rem 0">
+          <div class="flex-1">
+            <div class="font-semibold text-sm">${escHtml(new Date(b.createdAt).toLocaleString())}</div>
+            <div class="text-xs text-muted">${escHtml(b.reason)} · ${b.data.gameNights.length} nights, ${b.data.scoreEntries.length} scores</div>
+          </div>
+          <button class="btn btn-secondary btn-sm restore-backup-btn" type="button" data-backup-id="${escHtml(b.id)}">Restore</button>
+        </div>`).join('');
+    list.querySelectorAll<HTMLButtonElement>('.restore-backup-btn').forEach(btn => {
+      btn.addEventListener('click', () => this.restoreBackup(Number(btn.dataset['backupId'])));
+    });
+  }
+
+  private async restoreBackup(id: number): Promise<void> {
+    const inRoom = isFirebaseSyncActive();
+    const ok = confirm('Replace the data on this device with this backup? The current data is backed up first.'
+      + (inRoom ? ' This device also leaves the room, so nobody else\'s data changes.' : ''));
+    if (!ok) return;
+    try {
+      const backup = await getBackup(id);
+      if (!backup) return;
+      if (inRoom) leaveRoom();
+      await saveBackup('Before restoring a backup', await exportAll());
+      await importAll(backup.data);
+      showToast('Backup restored', 'success');
+      await this.load();
+      this.reRender();
+    } catch (err) {
+      console.error(err);
+      showToast('Could not restore the backup. Your data was not changed.', 'error');
+    }
   }
 
   private bindDataButtons(): void {
@@ -1347,7 +1523,7 @@ export class Settings {
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
         a.href = url;
-        a.download = `scorekeeper-export-${new Date().toISOString().split('T')[0]}.json`;
+        a.download = `scorekeeper-export-${localDate()}.json`;
         a.click();
         URL.revokeObjectURL(url);
         showToast('Data exported!', 'success');
@@ -1364,23 +1540,20 @@ export class Settings {
       const file = (e.target as HTMLInputElement).files?.[0];
       if (!file) return;
 
-      if (!confirm('Import will replace ALL current data. Continue?')) return;
-
       try {
-        const text = await file.text();
-        const data = JSON.parse(text);
+        const data = JSON.parse(await file.text()) as unknown;
+        validateAppData(data); // say so before asking to replace anything
+        if (!confirm(`Import will replace ALL current data${isFirebaseSyncActive() ? ', for everyone in your room' : ''}. Continue?`)) return;
+        await saveBackup('Before importing a file', await exportAll());
         await importAll(data);
         showToast('Data imported successfully!', 'success');
         await this.load();
-        // Full re-render
-        const container = document.getElementById('view-container');
-        if (container) {
-          container.innerHTML = this.render();
-          this.afterRender();
-        }
+        this.reRender();
       } catch (err) {
         console.error(err);
-        showToast('Import failed — invalid JSON', 'error');
+        showToast(importErrorMessage(err), 'error');
+      } finally {
+        (e.target as HTMLInputElement).value = ''; // so the same file can be chosen again
       }
     });
 
@@ -1395,7 +1568,9 @@ export class Settings {
       try {
         const text = await file.text();
         const data = JSON.parse(text) as ExternalGameData;
-        const summary = await importExternalGame(data);
+        const chosen = await this.askScoring(data);
+        if (chosen === null) return;
+        const summary = await importExternalGame(data, chosen);
 
         const newMsg = summary.newPlayers.length > 0
           ? ` (${summary.newPlayers.length} new player${summary.newPlayers.length > 1 ? 's' : ''}: ${summary.newPlayers.join(', ')})`
@@ -1403,49 +1578,62 @@ export class Settings {
         showToast(`Imported ${summary.gameName} on ${summary.date}: ${summary.playerCount} players, ${summary.roundCount} rounds${newMsg}`, 'success');
 
         await this.load();
-        const playersEl = document.getElementById('players-list');
-        if (playersEl) playersEl.innerHTML = this.renderPlayersList();
-        const gamesEl = document.getElementById('games-list');
-        if (gamesEl) gamesEl.innerHTML = this.renderGamesList();
-        this.bindPlayerForm();
-        this.bindGameForm();
+        this.redrawLists();
       } catch (err) {
         console.error(err);
-        showToast('Import failed — check the file format', 'error');
+        showToast(importErrorMessage(err), 'error');
       } finally {
         (e.target as HTMLInputElement).value = '';
       }
     });
 
     document.getElementById('clear-data-btn')?.addEventListener('click', async () => {
-      if (!confirm('Clear ALL data? This permanently deletes all players, games, nights, and scores. This CANNOT be undone.')) return;
-      if (!confirm('Are you absolutely sure? All data will be lost forever.')) return;
+      const inRoom = isFirebaseSyncActive();
+      const what = 'This deletes all players, games, nights and scores. The last copy stays under Backups on This Device, below.';
+      const choice = await showChoice('Clear all data?', what + (inRoom ? '\n\nThis device is connected to a room.' : ''), inRoom ? [
+        { id: 'device', label: 'This device only (leaves the room)', kind: 'primary' },
+        { id: 'room', label: 'Everyone in this room', kind: 'danger' },
+      ] : [{ id: 'device', label: 'Clear all data', kind: 'danger' }]);
+      if (!choice) return;
       try {
-        await db.transaction('rw', [
-          db.players, db.games, db.gameNights, db.matches, db.scoreEntries
-        ], async () => {
-          await db.players.clear();
-          await db.games.clear();
-          await db.gameNights.clear();
-          await db.matches.clear();
-          await db.scoreEntries.clear();
-        });
-        showToast('All data cleared', 'info');
-        window.location.reload();
-      } catch {
+        await saveBackup('Before clearing all data', await exportAll());
+        if (choice === 'device') leaveRoom();
+        await clearAll();
+        if (choice === 'room') {
+          const result = await syncNow();
+          showToast(result.ok ? 'All data cleared for everyone in the room' : `Cleared here, but not in the room yet. ${result.message}`, result.ok ? 'info' : 'error');
+        } else {
+          showToast('All data cleared', 'info');
+        }
+        await this.load();
+        this.reRender();
+      } catch (err) {
+        console.error(err);
         showToast('Failed to clear data', 'error');
       }
     });
   }
 
+  /** The scoring mode to import with, undefined when it is clear, or null to stop. */
+  private async askScoring(data: unknown): Promise<ScoringMode | undefined | null> {
+    const question = await scoringQuestion(data);
+    if (!question) return undefined;
+    const { gameName, savedMode, fileMode } = question;
+    const how = (mode: ScoringMode): string => lowWins(mode) ? 'the lowest score wins' : 'the highest score wins';
+    const why = savedMode && fileMode
+      ? `${gameName} is saved as a game where ${how(savedMode)}, but in this file ${how(fileMode)}. Your answer also applies to matches you already have.`
+      : `The file doesn't say who wins ${gameName}.`;
+    const choice = await showChoice('Which score wins?', why, [
+      { id: 'high', label: 'The highest score wins', kind: 'primary' },
+      { id: 'low', label: 'The lowest score wins', kind: 'primary' },
+    ]);
+    if (!choice) return null;
+    const known = [savedMode, fileMode].find(m => m && lowWins(m) === (choice === 'low'));
+    return known ?? (choice === 'low' ? 'low' : 'rounds');
+  }
+
   private bindThemeToggle(): void {
-    const toggle = document.getElementById('theme-toggle') as HTMLInputElement | null;
-    toggle?.addEventListener('change', () => {
-      const isDark = toggle.checked;
-      const theme = isDark ? 'dark' : 'light';
-      document.documentElement.setAttribute('data-theme', theme);
-      localStorage.setItem('theme', theme);
-      toggle.setAttribute('aria-checked', String(isDark));
-    });
+    const toggle = document.getElementById('dark-mode-switch') as HTMLInputElement | null;
+    toggle?.addEventListener('change', () => setTheme(toggle.checked ? 'dark' : 'light'));
   }
 }

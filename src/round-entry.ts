@@ -82,6 +82,20 @@ export function applyFirstOutSelection(
   return rotated[1] ?? null;
 }
 
+function formFields(): (HTMLInputElement | HTMLSelectElement)[] {
+  return [...document.querySelectorAll<HTMLInputElement | HTMLSelectElement>(
+    '[id^="score-input-"]:is(input, select), [id^="completed-"], #first-out-select')];
+}
+
+const isBadNumber = (input: HTMLInputElement | null): boolean => !!input?.validity?.badInput;
+
+/** True while nothing has been typed, chosen or ticked in the round's form. */
+export function isRoundFormBlank(): boolean {
+  return formFields().every(f => f instanceof HTMLInputElement
+    ? (f.type === 'checkbox' ? !f.checked : f.value === '' && !isBadNumber(f))
+    : f.value === '');
+}
+
 /** Read the current round's form inputs into score entries, dispatching on
  *  scoring mode. Returns an error message (and no entries to save) when the
  *  inputs are incomplete or invalid. Assumes each player has a `score-input-${id}`
@@ -95,6 +109,13 @@ export function collectRoundEntries(
   totalPhases: number,
 ): CollectRoundEntriesResult {
   const firstOutId = (document.getElementById('first-out-select') as HTMLSelectElement | null)?.value ?? '';
+
+  // A number field reports text like "10-" as empty, so ask whether it is valid
+  for (const player of players) {
+    if (isBadNumber(document.getElementById(`score-input-${player.id}`) as HTMLInputElement | null)) {
+      return { entries: [], error: `The score for ${player.displayName} is not a number` };
+    }
+  }
 
   if (mode === 'phase10') {
     const entries: RoundEntryDraft[] = [];

@@ -6,8 +6,9 @@
 // waits for it and a failure only means no comment is shown.
 import { db, getMatch, getScoreEntriesForMatch, setRoundComment } from './db';
 import { loadApiKey } from './custom-stats';
-import { getPlayerCurrentPhase, getTotalPhases } from './round-entry';
+import { rankPlayers } from './ranking';
 import { primeSpeech, speak, speechPrimed } from './speech';
+import { storage } from './storage';
 import { showToast } from './toast';
 import type { Game, Match, Player, ScoreEntry } from './types';
 
@@ -55,7 +56,7 @@ export interface RoundCommentSettings {
 export function loadRoundCommentSettings(): RoundCommentSettings {
   let saved: Partial<RoundCommentSettings> | null = null;
   try {
-    saved = JSON.parse(localStorage.getItem(LS_SETTINGS_KEY) ?? 'null') as Partial<RoundCommentSettings> | null;
+    saved = JSON.parse(storage.getItem(LS_SETTINGS_KEY) ?? 'null') as Partial<RoundCommentSettings> | null;
   } catch { /* corrupt value: use the defaults */ }
   return {
     snark: saved?.snark !== undefined && SNARK_LEVELS[saved.snark] ? saved.snark : 1,
@@ -67,7 +68,7 @@ export function loadRoundCommentSettings(): RoundCommentSettings {
 }
 
 export function saveRoundCommentSettings(settings: RoundCommentSettings): void {
-  localStorage.setItem(LS_SETTINGS_KEY, JSON.stringify(settings));
+  storage.setItem(LS_SETTINGS_KEY, JSON.stringify(settings));
 }
 
 // ─── Prompt ───────────────────────────────────────────────────────────────────
@@ -118,28 +119,12 @@ export function currentRoundComment(match: Match | null, entries: ScoreEntry[]):
   return comment.text;
 }
 
-/** 1-based rank per player (ties share a rank) from the given entries. */
-function computeRanks(game: Game, players: Player[], entries: ScoreEntry[]): Map<number, number> {
-  const totalPhases = getTotalPhases(game.roundLabels);
-  const standing = players.map(p => {
-    const total = entries.filter(e => e.playerId === p.id).reduce((s, e) => s + e.value, 0);
-    const lowWins = game.scoringMode === 'low' || game.scoringMode === 'phase10';
-    return {
-      id: p.id!,
-      phase: game.scoringMode === 'phase10' ? getPlayerCurrentPhase(entries, p.id!, totalPhases) : 0,
-      points: lowWins ? -total : total,
-    };
-  });
-  return new Map(standing.map(a => [
-    a.id,
-    1 + standing.filter(b => b.phase > a.phase || (b.phase === a.phase && b.points > a.points)).length,
-  ]));
-}
-
 function describeRound(match: Match, game: Game, players: Player[], entries: ScoreEntry[], round: number): string {
   const before = entries.filter(e => e.roundNumber < round);
-  const ranks = computeRanks(game, players, entries);
-  const ranksBefore = computeRanks(game, players, before);
+  const ranksOf = (upTo: ScoreEntry[]) =>
+    new Map(rankPlayers(game, players.map(p => p.id!), upTo).map(s => [s.playerId, s.rank + 1]));
+  const ranks = ranksOf(entries);
+  const ranksBefore = ranksOf(before);
 
   return JSON.stringify({
     game: game.name,
@@ -182,8 +167,8 @@ const SPEAK_WITHIN_MS = 2 * 60_000;
  *  all tabs, so scoring and showing the scoreboard on one computer speaks once. */
 function speakComment(key: string, text: string, onBlocked: () => void): void {
   const id = `${key}|${text}`;
-  if (localStorage.getItem(LS_LAST_SPOKEN_KEY) === id) return;
-  localStorage.setItem(LS_LAST_SPOKEN_KEY, id);
+  if (storage.getItem(LS_LAST_SPOKEN_KEY) === id) return;
+  storage.setItem(LS_LAST_SPOKEN_KEY, id);
   speak(text, loadRoundCommentSettings().voiceURI, onBlocked);
 }
 

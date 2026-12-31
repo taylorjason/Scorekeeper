@@ -1,7 +1,9 @@
-import { getMatch, getGameNight, getScoreEntriesForMatch, db } from '../db';
+import { getMatch, getGameNight, getPlayersById, getScoreEntriesForMatch, deletedGame, db } from '../db';
 import { navigate } from '../router';
-import { getRoomConfig, initFirebaseSync } from '../firebase-sync';
-import { escHtml, formatDuration, computeRoundDurations } from '../utils';
+import { notSyncedReason, REMOTE_UPDATED, SYNC_STATUS } from '../firebase-sync';
+import { matchStandings, phaseLabel, roundLabel } from '../ranking';
+import { getTotalPhases } from '../round-entry';
+import { escHtml, safeColor, formatDuration, computeRoundDurations, matchStart } from '../utils';
 import {
   currentRoundComment, loadRoundCommentSettings, saveRoundCommentSettings, ScoreboardSpeaker,
 } from '../round-comment';
@@ -12,7 +14,10 @@ interface PlayerScore {
   player: Player;
   total: number;
   phase?: number;
+  rank: number;
 }
+
+const REFRESH_ON = ['scorekeeper:datachanged', REMOTE_UPDATED, SYNC_STATUS];
 
 export class Scoreboard {
   private matchId = 0;
@@ -25,6 +30,7 @@ export class Scoreboard {
   private currentRound = 0;
   private lastUpdated = new Date();
   private _view: 'cards' | 'table' = 'cards';
+  private _shownBadge = '';
 
   private _pollInterval: ReturnType<typeof setInterval> | null = null;
   private _dataChangedHandler: (() => void) | null = null;
@@ -49,17 +55,14 @@ export class Scoreboard {
     const [game, night, players, entries] = await Promise.all([
       db.games.get(this.match.gameId),
       getGameNight(this.match.gameNightId),
-      db.players.where('id').anyOf(this.match.playerIds).toArray(),
+      getPlayersById(this.match.playerIds),
       getScoreEntriesForMatch(this.matchId),
     ]);
 
-    this.game = game ?? null;
+    this.game = game ?? deletedGame(this.match.gameId);
     this.night = night ?? null;
     this.entries = entries;
-    this.players = this.match.playerIds
-      .map(pid => players.find(p => p.id === pid))
-      .filter((p): p is Player => p !== undefined);
-
+    this.players = players;
     this._computeScores();
     this.currentRound = this.entries.length > 0
       ? Math.max(...this.entries.map(e => e.roundNumber))
@@ -67,57 +70,22 @@ export class Scoreboard {
     this.lastUpdated = new Date();
   }
 
-  private _getPlayerPhase(player: Player): number {
-    const sorted = this.entries
-      .filter(e => e.playerId === player.id)
-      .sort((a, b) => a.roundNumber - b.roundNumber);
-    let phase = 1;
-    for (const e of sorted) {
-      if (!e.note) continue;
-      try {
-        const d = JSON.parse(e.note) as { phase?: number; completed?: boolean };
-        if (d.completed && d.phase === phase) phase = Math.min(phase + 1, this._totalPhases() + 1);
-      } catch { /* ignore */ }
-    }
-    return phase;
-  }
-
   private _computeScores(): void {
-    const mode = this.game?.scoringMode;
-    this.playerScores = this.players.map(player => {
-      const total = this.entries
-        .filter(e => e.playerId === player.id)
-        .reduce((sum, e) => sum + e.value, 0);
-      const phase = mode === 'phase10' ? this._getPlayerPhase(player) : undefined;
-      return { player, total, phase };
-    });
-
-    if (mode === 'phase10') {
-      this.playerScores.sort((a, b) => {
-        const pa = a.phase ?? 1, pb = b.phase ?? 1;
-        return pb !== pa ? pb - pa : a.total - b.total;
-      });
-    } else if (mode === 'low') {
-      this.playerScores.sort((a, b) => a.total - b.total);
-    } else {
-      this.playerScores.sort((a, b) => b.total - a.total);
-    }
+    if (!this.match) return;
+    this.playerScores = matchStandings(this.match, this.game ?? undefined, this.entries)
+      .map(s => ({ ...s, player: this.players.find(p => p.id === s.playerId)! }));
   }
 
   private _roundLabel(roundNumber: number): string {
-    const labels = this.game?.roundLabels;
-    if (labels && labels.length >= roundNumber) return labels[roundNumber - 1];
-    return `Round ${roundNumber}`;
+    return roundLabel(this.game, roundNumber);
   }
 
   private _phaseLabel(n: number): string {
-    const labels = this.game?.roundLabels;
-    if (labels && labels.length >= n) return labels[n - 1];
-    return `Phase ${n}`;
+    return phaseLabel(this.game, n);
   }
 
   private _totalPhases(): number {
-    return this.game?.roundLabels?.length ?? 10;
+    return getTotalPhases(this.game?.roundLabels);
   }
 
   private _getPhaseAttemptCount(player: Player, phase: number): number {
@@ -127,22 +95,6 @@ export class Scoreboard {
         return (JSON.parse(e.note ?? '{}') as { phase?: number }).phase === phase;
       } catch { return false; }
     }).length;
-  }
-
-  private _isTied(a: PlayerScore, b: PlayerScore): boolean {
-    if (this.game?.scoringMode === 'phase10') {
-      return (a.phase ?? 1) === (b.phase ?? 1) && a.total === b.total;
-    }
-    return a.total === b.total;
-  }
-
-  private _effectiveRanks(): number[] {
-    const ranks: number[] = [];
-    for (let i = 0; i < this.playerScores.length; i++) {
-      if (i === 0) { ranks.push(0); continue; }
-      ranks.push(this._isTied(this.playerScores[i], this.playerScores[i - 1]) ? ranks[i - 1] : i);
-    }
-    return ranks;
   }
 
   private _currentDealerId(): number | null {
@@ -173,7 +125,6 @@ export class Scoreboard {
     const isPhase10 = this.game?.scoringMode === 'phase10';
     const isLow = this.game?.scoringMode === 'low';
     const dealerId = this._currentDealerId();
-    const effRanks = this._effectiveRanks();
 
     // Compute per-player gap trend (only for round-based, non-phase10 games with ≥2 rounds)
     const trendMap = new Map<number, number>(); // playerId → positive=improved, negative=worsened
@@ -206,8 +157,8 @@ export class Scoreboard {
       }
     }
 
-    return this.playerScores.map((ps, i) => {
-      const er = effRanks[i];
+    return this.playerScores.map(ps => {
+      const er = ps.rank;
       const rankClass = er === 0 ? 'sb-rank-1' : er === 1 ? 'sb-rank-2' : er === 2 ? 'sb-rank-3' : '';
       const isDealer = ps.player.id === dealerId;
       const medal = er === 0 ? '🥇' : er === 1 ? '🥈' : er === 2 ? '🥉' : String(er + 1);
@@ -226,8 +177,8 @@ export class Scoreboard {
         const attempts = done ? 0 : this._getPhaseAttemptCount(ps.player, phase);
         const attemptBadge = attempts >= 2 ? `<span class="phase-attempt-badge">${attempts}x</span>` : '';
         scoreHtml = `
-          <div class="sb-phase">${done ? '🏆 Done' : this._phaseLabel(phase)}${attemptBadge}</div>
-          <div class="sb-penalty">${ps.total} pts</div>
+          <div class="sb-phase">${done ? '🏆 Done' : escHtml(this._phaseLabel(phase))}${attemptBadge}</div>
+          <div class="sb-penalty">${escHtml(ps.total)} pts</div>
           ${leaderBadge}`;
       } else {
         let gapHtml = '';
@@ -239,18 +190,18 @@ export class Scoreboard {
           const trendHtml = trend !== undefined
             ? ` <span class="sb-trend ${trend > 0 ? 'sb-trend--up' : 'sb-trend--down'}">${trend > 0 ? '▲' : '▼'} ${Math.abs(trend)}</span>`
             : '';
-          if (gap > 0) gapHtml = `<div class="sb-gap">${isLow ? '+' : '−'}${gap} behind${trendHtml}</div>`;
-          else if (gap === 0) gapHtml = `<div class="sb-gap sb-gap--tie">TIE</div>`;
+          if (gap > 0) gapHtml = `<div class="sb-gap">${isLow ? '+' : '−'}${escHtml(gap)} behind${trendHtml}</div>`;
+          else if (gap === 0) gapHtml = `<div class="sb-gap sb-gap--tie">Tied, higher median</div>`;
         }
         scoreHtml = `
           <div class="sb-score-area">
-            <div class="sb-score">${ps.total}</div>
+            <div class="sb-score">${escHtml(ps.total)}</div>
             ${gapHtml}${leaderBadge}
           </div>`;
       }
 
       return `
-        <div class="sb-player ${rankClass}" style="--pc:${ps.player.color}">
+        <div class="sb-player ${rankClass}" style="--pc:${safeColor(ps.player.color)}">
           <div class="sb-rank-area">${medalHtml}</div>
           <div class="sb-player-body">
             <div class="sb-name">
@@ -263,12 +214,18 @@ export class Scoreboard {
     }).join('');
   }
 
+  private _footerText(): string {
+    const notSynced = notSyncedReason();
+    const duration = this._totalDuration();
+    return `Updated ${this.lastUpdated.toLocaleTimeString()}`
+      + (duration > 0 ? ` · ${formatDuration(duration)} total` : '')
+      + (notSynced ? ` · ⚠️ Not synced: ${notSynced}` : '');
+  }
+
   private _totalDuration(): number {
-    const start = this.match?.createdAt ?? Date.now();
-    if (this.match?.status === 'completed' && this.entries.length > 0) {
-      return Math.max(...this.entries.map(e => e.createdAt)) - start;
-    }
-    return Date.now() - start;
+    if (!this.match) return 0;
+    const end = this.match.status === 'completed' ? Math.max(0, ...this.entries.map(e => e.createdAt)) : Date.now();
+    return end - matchStart(this.match);
   }
 
   private _renderTableView(): string {
@@ -280,13 +237,13 @@ export class Scoreboard {
 
     const header = `<tr>
       <th class="sbt-corner"></th>
-      ${this.players.map(p => `<th class="sbt-player-head" style="--pc:${p.color}">
-        <span class="sbt-dot" style="background:${p.color}"></span>
+      ${this.players.map(p => `<th class="sbt-player-head" style="--pc:${safeColor(p.color)}">
+        <span class="sbt-dot" style="background:${safeColor(p.color)}"></span>
         ${escHtml(p.displayName)}
       </th>`).join('')}
     </tr>`;
 
-    const roundDurations = computeRoundDurations(this.entries, this.match?.createdAt ?? 0);
+    const roundDurations = computeRoundDurations(this.match!, this.entries);
     const bodyRows = rounds.map(r => {
       const dur = roundDurations.get(r);
       const durHtml = dur !== undefined ? ` <span class="sbt-dur">${formatDuration(dur)}</span>` : '';
@@ -299,14 +256,14 @@ export class Scoreboard {
         } else if (entry.note) {
           try { fo = !!(JSON.parse(entry.note) as { firstOut?: boolean }).firstOut; } catch { /* ignore */ }
         }
-        return `<td class="sbt-cell">${fo ? '⚡ ' : ''}${entry.value}</td>`;
+        return `<td class="sbt-cell">${fo ? '⚡ ' : ''}${escHtml(entry.value)}</td>`;
       }).join('');
       return `<tr><td class="sbt-label">${escHtml(this._roundLabel(r))}${durHtml}</td>${cells}</tr>`;
     }).join('');
 
     const totals = this.players.map(p => {
       const t = this.entries.filter(e => e.playerId === p.id).reduce((s, e) => s + e.value, 0);
-      return `<td class="sbt-total">${t}</td>`;
+      return `<td class="sbt-total">${escHtml(t)}</td>`;
     }).join('');
     const totalRow = `<tr class="sbt-total-row"><td class="sbt-label sbt-label--total">Total</td>${totals}</tr>`;
 
@@ -316,19 +273,25 @@ export class Scoreboard {
     </table></div>`;
   }
 
+  private _statusBadge(): string {
+    return this.match?.status === 'completed'
+      ? `<span class="sb-badge-final">Final</span>`
+      : `<div class="sb-live"><div class="sb-live-dot"></div><span>Live</span></div>`;
+  }
+
   render(): string {
     if (!this.match || !this.game || !this.night) {
-      return `<div class="scoreboard"><p class="sb-error">Match not found</p></div>`;
+      return `
+        <div class="scoreboard">
+          <p class="sb-error">Match not found</p>
+          <button class="btn btn-primary" id="sb-close" style="margin:0 auto">Back to Dashboard</button>
+        </div>`;
     }
 
     const isCompleted = this.match.status === 'completed';
     const roundText = this.currentRound > 0
       ? `Round ${this.currentRound}${isCompleted ? ' · Final' : ''}`
       : isCompleted ? 'Final' : 'No scores yet';
-
-    const statusBadge = isCompleted
-      ? `<span class="sb-badge-final">Final</span>`
-      : `<div class="sb-live"><div class="sb-live-dot"></div><span>Live</span></div>`;
 
     const roundBannerText = this._currentRoundBannerText();
 
@@ -358,7 +321,7 @@ export class Scoreboard {
           <div class="sb-header-right">
             ${speechSupported() ? '<button class="sb-view-btn" id="sb-sound"></button>' : ''}
             ${viewToggle}
-            ${statusBadge}
+            <span id="sb-status" style="display:contents">${this._statusBadge()}</span>
             <button class="sb-close" id="sb-close" aria-label="Close scoreboard">✕</button>
           </div>
         </div>
@@ -372,7 +335,7 @@ export class Scoreboard {
         </div>
 
         <div class="sb-footer" id="sb-footer">
-          Updated ${this.lastUpdated.toLocaleTimeString()} · ${formatDuration(this._totalDuration())} total
+          ${escHtml(this._footerText())}
         </div>
       </div>`;
   }
@@ -407,14 +370,7 @@ export class Scoreboard {
     this._dataChangedHandler = () => {
       this._fetchData().then(() => this._patch()).catch(() => {/* non-fatal */});
     };
-    window.addEventListener('scorekeeper:datachanged', this._dataChangedHandler);
-
-    const roomConfig = getRoomConfig();
-    if (roomConfig) {
-      initFirebaseSync(roomConfig, () => {
-        this._fetchData().then(() => this._patch()).catch(() => {/* non-fatal */});
-      }).catch(() => {/* non-fatal */});
-    }
+    for (const e of REFRESH_ON) window.addEventListener(e, this._dataChangedHandler);
   }
 
   private _setSound(on: boolean): void {
@@ -444,6 +400,18 @@ export class Scoreboard {
   }
 
   private _patch(): void {
+    if (!this._pollInterval) return; // the page was left while loading
+    if (!this.match) {
+      document.getElementById('view-container')!.innerHTML = this.render();
+      document.getElementById('sb-close')?.addEventListener('click', () => navigate('dashboard'));
+      return;
+    }
+    const statusEl = document.getElementById('sb-status');
+    const badge = this._statusBadge();
+    // Only on change, so polling doesn't restart the animation
+    if (statusEl && this._shownBadge !== badge) statusEl.innerHTML = badge;
+    this._shownBadge = badge;
+
     this._speaker.update(this.match, this.entries, () => this._syncSound());
     this._syncSound();
 
@@ -482,7 +450,7 @@ export class Scoreboard {
     if (commentEl && commentEl.textContent !== comment) commentEl.textContent = comment;
 
     const footer = document.getElementById('sb-footer');
-    if (footer) footer.textContent = `Updated ${this.lastUpdated.toLocaleTimeString()} · ${formatDuration(this._totalDuration())} total`;
+    if (footer) footer.textContent = this._footerText();
   }
 
   teardown(): void {
@@ -490,7 +458,7 @@ export class Scoreboard {
     document.removeEventListener('keydown', this._unlockSound);
     if (this._pollInterval) { clearInterval(this._pollInterval); this._pollInterval = null; }
     if (this._dataChangedHandler) {
-      window.removeEventListener('scorekeeper:datachanged', this._dataChangedHandler);
+      for (const e of REFRESH_ON) window.removeEventListener(e, this._dataChangedHandler);
       this._dataChangedHandler = null;
     }
   }

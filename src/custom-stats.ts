@@ -1,10 +1,12 @@
+import { storage } from './storage';
+import { runSandboxed } from './sandbox';
 import type { StatRow } from './query-engine';
 
 export interface CustomStat {
   id: string;
   name: string;
   description: string;
-  code: string;         // JS function body; receives `rows: StatRow[]`
+  code: string;         // JS function body; receives `rows: StatRow[]`. Only run it with evalCustomStats()
   createdAt: number;
 }
 
@@ -18,18 +20,18 @@ const LS_STATS_KEY = 'scorekeeper_custom_stats';
 const LS_API_KEY   = 'scorekeeper_claude_api_key';
 
 export function loadCustomStats(): CustomStat[] {
-  try { return JSON.parse(localStorage.getItem(LS_STATS_KEY) ?? '[]') as CustomStat[]; }
+  try { return JSON.parse(storage.getItem(LS_STATS_KEY) ?? '[]') as CustomStat[]; }
   catch { return []; }
 }
 
 export function saveCustomStats(stats: CustomStat[]): void {
-  localStorage.setItem(LS_STATS_KEY, JSON.stringify(stats));
+  storage.setItem(LS_STATS_KEY, JSON.stringify(stats));
 }
 
-export function loadApiKey(): string  { return localStorage.getItem(LS_API_KEY) ?? ''; }
+export function loadApiKey(): string  { return storage.getItem(LS_API_KEY) ?? ''; }
 export function saveApiKey(key: string): void {
-  if (key) localStorage.setItem(LS_API_KEY, key);
-  else localStorage.removeItem(LS_API_KEY);
+  if (key) storage.setItem(LS_API_KEY, key);
+  else storage.removeItem(LS_API_KEY);
 }
 
 // ─── Code generation ───────────────────────────────────────────────────────────
@@ -68,16 +70,26 @@ Rules:
 - Use only standard JS (no import/require/fetch/async).
 - Deduplicate rows where needed (e.g. one row per matchId+playerId for win counts).`;
 
+// Invented, so nobody's name, notes or scores leave this device
+const SAMPLE_ROWS: StatRow[] = [
+  ['Player A', 1, 12, false, true], ['Player B', 2, 0, true, false],
+].map(([playerName, playerId, value, isFirstOut, isWinner]) => ({
+  entryId: 100 + Number(playerId), playerId: Number(playerId), playerName: String(playerName), playerColor: '#3b82f6',
+  matchId: 7, gameId: 3, gameName: 'Example Game', scoringMode: 'high', nightId: 5, nightDate: '2026-01-31',
+  roundNumber: 1, value: Number(value), entryCreatedAt: 1769889600000, matchIndexInNight: 0, playerCount: 2,
+  matchPlayerIds: [1, 2], isFirstOut: !!isFirstOut, isWinner: !!isWinner, roundDuration: 240000,
+  dayOfWeek: 6, month: 1, year: 2026, quarter: 1,
+}));
+
 export async function generateStatCode(
   description: string,
   apiKey: string,
-  sampleRows: StatRow[],
 ): Promise<string> {
   if (!apiKey.startsWith('sk-ant-')) {
     throw new Error('Invalid API key format — should start with "sk-ant-"');
   }
 
-  const sample = JSON.stringify(sampleRows.slice(0, 5), null, 2);
+  const sample = JSON.stringify(SAMPLE_ROWS, null, 2);
 
   let resp: Response;
   try {
@@ -95,7 +107,7 @@ export async function generateStatCode(
         system: SYSTEM_PROMPT,
         messages: [{
           role: 'user',
-          content: `Stat to compute: "${description}"\n\nSample data (first 5 rows):\n${sample}\n\nGenerate the JavaScript function body now.`,
+          content: `Stat to compute: "${description}"\n\nInvented sample rows:\n${sample}\n\nGenerate the JavaScript function body now.`,
         }],
       }),
     });
@@ -122,30 +134,27 @@ export async function generateStatCode(
 
 // ─── Evaluation ────────────────────────────────────────────────────────────────
 
-export function evalCustomStat(code: string, rows: StatRow[]): CustomStatResult {
-  try {
-    // new Function is acceptable here — the user's own API key generates the code
-    // and it runs locally against the user's own data.
-    // eslint-disable-next-line no-new-func
-    const fn = new Function('rows', code) as (r: StatRow[]) => unknown;
-    const result = fn(rows);
+/** Work out saved stats. The code runs in a sandbox, see src/sandbox.ts. */
+export async function evalCustomStats(stats: CustomStat[], rows: StatRow[]): Promise<Map<string, CustomStatResult>> {
+  const values = await runSandboxed(stats.map(s => s.code), rows);
+  return new Map(stats.map((s, i) => [s.id, toResult(values[i])]));
+}
 
-    if (typeof result === 'number') return { type: 'number', value: result };
-    if (typeof result === 'string') return { type: 'text', value: result };
-    if (Array.isArray(result)) {
-      const tableRows = (result as unknown[]).map(r => {
-        const o = r as Record<string, unknown>;
-        return {
-          label: String(o['label'] ?? ''),
-          value: Number(o['value'] ?? 0),
-          color: typeof o['color'] === 'string' ? o['color'] : undefined,
-        };
-      });
-      tableRows.sort((a, b) => b.value - a.value);
-      return { type: 'table', rows: tableRows };
-    }
-    return { type: 'text', value: JSON.stringify(result) };
-  } catch (err) {
-    return { type: 'error', message: err instanceof Error ? err.message : String(err) };
+function toResult(value: unknown): CustomStatResult {
+  if (value instanceof Error) return { type: 'error', message: value.message };
+  if (typeof value === 'number') return { type: 'number', value };
+  if (typeof value === 'string') return { type: 'text', value: value.slice(0, 2000) };
+  if (Array.isArray(value)) {
+    const rows = value.map(r => {
+      const o = (r ?? {}) as Record<string, unknown>;
+      return {
+        label: String(o['label'] ?? ''),
+        value: Number(o['value'] ?? 0),
+        color: typeof o['color'] === 'string' ? o['color'] : undefined,
+      };
+    });
+    rows.sort((a, b) => b.value - a.value);
+    return { type: 'table', rows };
   }
+  return { type: 'text', value: JSON.stringify(value).slice(0, 2000) };
 }

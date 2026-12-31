@@ -1,13 +1,15 @@
 import { getGameNights, getActiveMatch } from '../db';
 import { computeLeaderboard } from '../stats';
 import { navigate } from '../router';
-import { escHtml } from '../utils';
+import { tabStorage } from '../storage';
+import { escHtml, localDate, safeColor } from '../utils';
 import type { GameNight, Match } from '../types';
 
 export class Dashboard {
   private gameNights: GameNight[] = [];
   private leaderboard: Awaited<ReturnType<typeof computeLeaderboard>> = [];
   private activeMatch: Match | undefined;
+  private active = true;
 
   async load(): Promise<void> {
     const [nights, lb, active] = await Promise.all([
@@ -22,12 +24,12 @@ export class Dashboard {
 
   private formatDate(dateStr: string): string {
     const d = new Date(dateStr + 'T00:00:00');
-    const now = new Date();
-    const diff = Math.floor((now.getTime() - d.getTime()) / 86400000);
+    const today = new Date(localDate() + 'T00:00:00');
+    const diff = Math.round((today.getTime() - d.getTime()) / 86400000); // rounded, days can be 23 or 25 hours
     if (diff === 0) return 'Today';
     if (diff === 1) return 'Yesterday';
-    if (diff < 7) return `${diff} days ago`;
-    return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: diff > 365 ? 'numeric' : undefined });
+    if (diff > 1 && diff < 7) return `${diff} days ago`;
+    return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: d.getFullYear() !== today.getFullYear() ? 'numeric' : undefined });
   }
 
   private rankIcon(rank: number): string {
@@ -45,17 +47,17 @@ export class Dashboard {
     let activeMatchHtml = '';
     if (this.activeMatch) {
       activeMatchHtml = `
-        <div class="card card-clickable mb-4" id="active-match-banner" role="button"
-          aria-label="Resume active match" data-match-id="${this.activeMatch.id}">
+        <button type="button" class="card card-clickable mb-4" id="active-match-banner"
+          aria-label="Resume active match" data-match-id="${escHtml(this.activeMatch.id)}">
           <div class="flex items-center gap-3">
             <span style="font-size:1.5rem">🎮</span>
             <div>
               <div class="font-semibold">Active Match in Progress</div>
               <div class="text-sm text-muted">Tap to resume scoring</div>
             </div>
-            <span style="margin-left:auto; color:var(--primary)">›</span>
+            <span style="margin-left:auto; color:var(--primary-text)">›</span>
           </div>
-        </div>
+        </button>
       `;
     }
 
@@ -70,15 +72,15 @@ export class Dashboard {
       `;
     } else {
       recentNightsHtml = this.gameNights.map(night => `
-        <div class="card card-clickable mb-3 night-card" data-night-id="${night.id}" role="button" aria-label="Open ${night.title}">
+        <button type="button" class="card card-clickable mb-3 night-card" data-night-id="${escHtml(night.id)}" aria-label="Open ${escHtml(night.title)}">
           <div class="flex items-center gap-3">
             <div>
-              <div class="history-date">${this.formatDate(night.date)}</div>
+              <div class="history-date">${escHtml(this.formatDate(night.date))}</div>
               <div class="font-semibold">${escHtml(night.title)}</div>
             </div>
             <span style="margin-left:auto; color:var(--text-muted)">›</span>
           </div>
-        </div>
+        </button>
       `).join('');
     }
 
@@ -102,12 +104,12 @@ export class Dashboard {
                 <td>${this.rankIcon(i + 1)}</td>
                 <td>
                   <div class="flex items-center gap-2">
-                    <span class="player-dot" style="background:${entry.player.color}"></span>
+                    <span class="player-dot" style="background:${safeColor(entry.player.color)}"></span>
                     ${escHtml(entry.player.displayName)}
                   </div>
                 </td>
-                <td><strong>${entry.wins}</strong></td>
-                <td>${entry.winRate}%</td>
+                <td><strong>${escHtml(entry.wins)}</strong></td>
+                <td>${escHtml(entry.winRate)}%</td>
               </tr>
             `).join('')}
           </tbody>
@@ -174,9 +176,21 @@ export class Dashboard {
         // Navigate to history with this night highlighted
         navigate('history');
         // After navigate, scroll to night - done in History view
-        sessionStorage.setItem('highlight-night', nightId);
+        tabStorage.setItem('highlight-night', nightId);
       });
     });
   }
 
+  async refresh(): Promise<void> {
+    const before = this.render();
+    await this.load();
+    const container = document.getElementById('view-container');
+    if (!this.active || !container || this.render() === before) return;
+    container.innerHTML = this.render();
+    this.afterRender();
+  }
+
+  teardown(): void {
+    this.active = false;
+  }
 }

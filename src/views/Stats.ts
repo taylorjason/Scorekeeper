@@ -1,6 +1,6 @@
 import { db } from '../db';
 import { computePlayerStats, computeLeaderboard, computeGameStats } from '../stats';
-import { escHtml, formatDuration } from '../utils';
+import { escHtml, safeColor, formatDuration } from '../utils';
 import {
   buildFactTable, runQuery, dateFromPreset, fieldLabel,
   loadFieldConfig, getActiveFields, newConditionId,
@@ -12,7 +12,7 @@ import type {
 } from '../query-engine';
 import {
   loadCustomStats, saveCustomStats, loadApiKey, saveApiKey,
-  generateStatCode, evalCustomStat,
+  generateStatCode, evalCustomStats,
 } from '../custom-stats';
 import type { CustomStat, CustomStatResult } from '../custom-stats';
 import { showToast } from '../toast';
@@ -47,6 +47,7 @@ export class Stats {
   private fieldConfig: FieldConfig = loadFieldConfig();
   private activeFieldDefs: CompiledField[] = [];
 
+  private active = true;
   private _winsChart: ChartType | null = null;
   private _trendChart: ChartType | null = null;
   private _explorerChart: ChartType | null = null;
@@ -79,10 +80,7 @@ export class Stats {
 
     this.customStats = loadCustomStats();
     this.customApiKey = loadApiKey();
-    this._evaluatedStats.clear();
-    for (const stat of this.customStats) {
-      this._evaluatedStats.set(stat.id, evalCustomStat(stat.code, this.factTable));
-    }
+    this._evaluatedStats.clear(); // worked out when the Custom tab is open
   }
 
   render(): string {
@@ -127,9 +125,9 @@ export class Stats {
   private _renderOverview(): string {
     const tabsHtml = this.players.map(p => `
       <button class="tab-btn ${this.selectedPlayerId === p.id ? 'active' : ''}"
-        data-player-id="${p.id}" aria-selected="${this.selectedPlayerId === p.id}"
+        data-player-id="${escHtml(p.id)}" aria-selected="${this.selectedPlayerId === p.id}"
         aria-label="${escHtml(p.displayName)}">
-        <span class="player-dot" style="background:${p.color}"></span>
+        <span class="player-dot" style="background:${safeColor(p.color)}"></span>
         ${escHtml(p.displayName)}
       </button>
     `).join('');
@@ -144,29 +142,29 @@ export class Stats {
         <section class="card mb-4" aria-labelledby="player-stats-heading">
           <div class="card-header">
             <h2 class="card-title" id="player-stats-heading">
-              ${selectedPlayer ? `<span class="player-dot" style="background:${selectedPlayer.color}; margin-right:6px"></span>` : ''}
+              ${selectedPlayer ? `<span class="player-dot" style="background:${safeColor(selectedPlayer.color)}; margin-right:6px"></span>` : ''}
               ${selectedPlayer ? escHtml(selectedPlayer.displayName) : 'Player'} Stats
             </h2>
           </div>
           <div class="stat-grid">
             <div class="stat-card">
-              <div class="stat-value" style="color:var(--success)">${stats.wins}</div>
+              <div class="stat-value" style="color:var(--success)">${escHtml(stats.wins)}</div>
               <div class="stat-label">Wins</div>
             </div>
             <div class="stat-card">
-              <div class="stat-value" style="color:var(--danger)">${stats.losses}</div>
+              <div class="stat-value" style="color:var(--danger)">${escHtml(stats.losses)}</div>
               <div class="stat-label">Losses</div>
             </div>
             <div class="stat-card">
-              <div class="stat-value">${stats.winRate}%</div>
+              <div class="stat-value">${escHtml(stats.winRate)}%</div>
               <div class="stat-label">Win Rate</div>
             </div>
             <div class="stat-card">
-              <div class="stat-value">${stats.avgScore}</div>
+              <div class="stat-value">${escHtml(stats.avgScore)}</div>
               <div class="stat-label">Avg Score</div>
             </div>
           </div>
-          <div class="text-sm text-muted" style="margin-top:0.25rem">${stats.gamesPlayed} matches played</div>
+          <div class="text-sm text-muted" style="margin-top:0.25rem">${escHtml(stats.gamesPlayed)} matches played</div>
         </section>
 
         ${stats.gameBreakdown.length > 0 ? `
@@ -198,9 +196,9 @@ export class Stats {
                 ${stats.gameBreakdown.map(gb => `
                   <tr>
                     <td>${escHtml(gb.gameName)}</td>
-                    <td>${gb.gamesPlayed}</td>
-                    <td>${gb.wins}</td>
-                    <td>${gb.avgScore}</td>
+                    <td>${escHtml(gb.gamesPlayed)}</td>
+                    <td>${escHtml(gb.wins)}</td>
+                    <td>${escHtml(gb.avgScore)}</td>
                   </tr>
                 `).join('')}
               </tbody>
@@ -229,31 +227,32 @@ export class Stats {
                 <td>${i === 0 ? '🥇' : i === 1 ? '🥈' : i === 2 ? '🥉' : i + 1}</td>
                 <td>
                   <div class="flex items-center gap-2">
-                    <span class="player-dot" style="background:${entry.player.color}"></span>
+                    <span class="player-dot" style="background:${safeColor(entry.player.color)}"></span>
                     <button class="btn btn-ghost btn-sm" style="padding:0; min-height:auto; font-size:0.9rem"
-                      data-player-id="${entry.player.id}">${escHtml(entry.player.displayName)}</button>
+                      data-player-id="${escHtml(entry.player.id)}">${escHtml(entry.player.displayName)}</button>
                   </div>
                 </td>
-                <td><strong>${entry.wins}</strong></td>
-                <td>${entry.gamesPlayed}</td>
-                <td>${entry.winRate}%</td>
+                <td><strong>${escHtml(entry.wins)}</strong></td>
+                <td>${escHtml(entry.gamesPlayed)}</td>
+                <td>${escHtml(entry.winRate)}%</td>
               </tr>
             `).join('')}
           </tbody>
         </table>
       `;
 
-    const gameStatsHtml = this.games.length > 0 ? `
+    const shownGames = this.games.filter(g => !g.archived);
+    const gameStatsHtml = shownGames.length > 0 ? `
       <section class="card mb-4" aria-labelledby="game-stats-heading">
         <h2 class="card-title mb-3" id="game-stats-heading">Game Overview</h2>
         <div id="game-stats-list">
-          ${this.games.map(g => `
+          ${shownGames.map(g => `
             <div class="flex items-center gap-3 mb-2" style="padding: 0.5rem 0; border-bottom: 1px solid var(--border)">
               <div class="flex-1">
                 <div class="font-semibold text-sm">${escHtml(g.name)}</div>
-                <div class="text-xs text-muted">${g.scoringMode} scoring</div>
+                <div class="text-xs text-muted">${escHtml(g.scoringMode)} scoring</div>
               </div>
-              <span id="game-match-count-${g.id}" class="badge badge-muted text-xs">Loading...</span>
+              <span id="game-match-count-${escHtml(g.id)}" class="badge badge-muted text-xs">Loading...</span>
             </div>
           `).join('')}
         </div>
@@ -283,7 +282,7 @@ export class Stats {
     const q = this.currentQuery;
 
     const insightsHtml = QUICK_INSIGHTS.map(ins =>
-      `<button class="quick-insight-btn" data-insight="${ins.id}">${ins.label}</button>`
+      `<button class="quick-insight-btn" data-insight="${escHtml(ins.id)}">${ins.label}</button>`
     ).join('');
 
     const conditionsHtml = q.conditions.map(c => this._renderConditionRow(c)).join('');
@@ -363,25 +362,25 @@ export class Stats {
     const def = fields.find(f => f.key === cond.fieldKey) ?? fields[0];
     if (!def) return '';
 
-    const fieldSel = `<select class="cond-field form-select" data-cid="${cond.id}" aria-label="Filter field">
+    const fieldSel = `<select class="cond-field form-select" data-cid="${escHtml(cond.id)}" aria-label="Filter field">
       ${fields.map(f => `<option value="${escHtml(f.key)}" ${f.key === cond.fieldKey ? 'selected' : ''}>${escHtml(f.label)}</option>`).join('')}
     </select>`;
 
-    const opSel = `<select class="cond-op form-select" data-cid="${cond.id}" aria-label="Operator">
+    const opSel = `<select class="cond-op form-select" data-cid="${escHtml(cond.id)}" aria-label="Operator">
       ${def.operators.map(op => `<option value="${op}" ${op === cond.operator ? 'selected' : ''}>${OPERATOR_LABELS[op]}</option>`).join('')}
     </select>`;
 
     const valHtml = this._renderValuePicker(cond, def);
 
-    return `<div class="condition-row" data-cid="${cond.id}">
+    return `<div class="condition-row" data-cid="${escHtml(cond.id)}">
       ${fieldSel}${opSel}${valHtml}
-      <button class="cond-remove btn btn-icon btn-sm" data-cid="${cond.id}" aria-label="Remove condition" title="Remove">×</button>
+      <button class="cond-remove btn btn-icon btn-sm" data-cid="${escHtml(cond.id)}" aria-label="Remove condition" title="Remove">×</button>
     </div>`;
   }
 
   private _renderValuePicker(cond: ActiveCondition, def: CompiledField): string {
     const val = String(cond.value ?? '');
-    const cid = `data-cid="${cond.id}"`;
+    const cid = `data-cid="${escHtml(cond.id)}"`;
 
     if (def.type === 'boolean') {
       return `<select class="cond-val form-select" ${cid} aria-label="Value">
@@ -393,7 +392,7 @@ export class Stats {
     if (def.type === 'player-set') {
       return `<select class="cond-val form-select" ${cid} aria-label="Player">
         ${this.players.map(p =>
-          `<option value="${p.id}" ${val === String(p.id) ? 'selected' : ''}>${escHtml(p.displayName)}</option>`
+          `<option value="${escHtml(p.id)}" ${val === String(p.id) ? 'selected' : ''}>${escHtml(p.displayName)}</option>`
         ).join('')}
       </select>`;
     }
@@ -401,7 +400,7 @@ export class Stats {
     if (def.key === 'gameId' || (def.type === 'enum' && !def.options)) {
       return `<select class="cond-val form-select" ${cid} aria-label="Game">
         ${this.games.map(g =>
-          `<option value="${g.id}" ${val === String(g.id) ? 'selected' : ''}>${escHtml(g.name)}</option>`
+          `<option value="${escHtml(g.id)}" ${val === String(g.id) ? 'selected' : ''}>${escHtml(g.name)}</option>`
         ).join('')}
       </select>`;
     }
@@ -409,7 +408,7 @@ export class Stats {
     if (def.key === 'playerId') {
       return `<select class="cond-val form-select" ${cid} aria-label="Player">
         ${this.players.map(p =>
-          `<option value="${p.id}" ${val === String(p.id) ? 'selected' : ''}>${escHtml(p.displayName)}</option>`
+          `<option value="${escHtml(p.id)}" ${val === String(p.id) ? 'selected' : ''}>${escHtml(p.displayName)}</option>`
         ).join('')}
       </select>`;
     }
@@ -449,7 +448,7 @@ export class Stats {
         <section class="card" aria-label="Query result">
           <div class="card-header"><h2 class="card-title">${escHtml(title)}</h2></div>
           <div class="stat-big-number">${fmt(r.value)}</div>
-          <div class="text-sm text-muted" style="text-align:center">${r.sampleSize} data point${r.sampleSize !== 1 ? 's' : ''}</div>
+          <div class="text-sm text-muted" style="text-align:center">${escHtml(r.sampleSize)} data point${r.sampleSize !== 1 ? 's' : ''}</div>
         </section>
       `;
     }
@@ -458,16 +457,16 @@ export class Stats {
       <tr>
         <td class="result-table-rank">${i + 1}</td>
         <td>
-          ${r.color ? `<span class="player-dot" style="background:${r.color}"></span> ` : ''}
+          ${r.color ? `<span class="player-dot" style="background:${safeColor(r.color)}"></span> ` : ''}
           ${escHtml(r.label)}
         </td>
         <td class="result-table-val"><strong>${fmt(r.value)}</strong></td>
-        <td class="result-table-n text-muted">${r.sampleSize}</td>
+        <td class="result-table-n text-muted">${escHtml(r.sampleSize)}</td>
       </tr>
     `).join('');
 
     const chartHeight = Math.max(180, this.queryResults.length * 36 + 48);
-    const groupLabel = q.groupBy === 'player' ? 'Player' : q.groupBy === 'game' ? 'Game' : 'Month';
+    const groupLabel = q.groupBy === 'player' ? 'Player' : q.groupBy === 'game' ? 'Game' : q.groupBy === 'month' ? 'Month' : 'Day';
 
     return `
       <section class="card" aria-label="Query results">
@@ -518,6 +517,7 @@ export class Stats {
       }
     } else if (this.activeMainTab === 'custom') {
       this._bindCustomTab();
+      await this._evaluate(this.customStats.filter(s => !this._evaluatedStats.has(s.id)));
     }
   }
 
@@ -640,6 +640,7 @@ export class Stats {
     try {
       const { Chart, registerables } = await import('chart.js');
       Chart.register(...registerables);
+      if (!canvas.isConnected) return; // the page changed while loading
 
       const q = this.currentQuery;
       const isDuration = q.field === 'roundDuration';
@@ -706,7 +707,19 @@ export class Stats {
     }
   }
 
+  /** The overview shows new results. The other tabs may hold something being typed. */
+  async refresh(): Promise<void> {
+    const before = this.render();
+    await this.load();
+    if (this.active && this.activeMainTab === 'overview' && this.render() !== before) this.reRender();
+  }
+
   teardown(): void {
+    this.active = false;
+    this.destroyCharts();
+  }
+
+  private destroyCharts(): void {
     this._winsChart?.destroy();    this._winsChart = null;
     this._trendChart?.destroy();   this._trendChart = null;
     this._explorerChart?.destroy(); this._explorerChart = null;
@@ -716,7 +729,7 @@ export class Stats {
     try {
       const stats = await computeGameStats(game.id!);
       const el = document.getElementById(`game-match-count-${game.id}`);
-      if (el) el.textContent = `${stats.totalMatches} match${stats.totalMatches !== 1 ? 'es' : ''}`;
+      if (el) el.textContent = `${escHtml(stats.totalMatches)} match${stats.totalMatches !== 1 ? 'es' : ''}`;
     } catch { /* ignore */ }
   }
 
@@ -728,6 +741,7 @@ export class Stats {
     try {
       const { Chart, registerables } = await import('chart.js');
       Chart.register(...registerables);
+      if (!canvas.isConnected) return; // the page changed while loading
 
       const isDark = document.documentElement.getAttribute('data-theme') !== 'light';
       const textColor = isDark ? '#94a3b8' : '#64748b';
@@ -764,6 +778,7 @@ export class Stats {
     try {
       const { Chart, registerables } = await import('chart.js');
       Chart.register(...registerables);
+      if (!canvas.isConnected) return; // the page changed while loading
 
       const isDark = document.documentElement.getAttribute('data-theme') !== 'light';
       const textColor = isDark ? '#94a3b8' : '#64748b';
@@ -840,14 +855,30 @@ export class Stats {
     return `${apiSection}${generateSection}${savedHtml}`;
   }
 
+  /** Work out stats and fill in their cards, without redrawing what is being typed. */
+  private async _evaluate(stats: CustomStat[]): Promise<void> {
+    if (stats.length === 0) return;
+    for (const [id, result] of await evalCustomStats(stats, this.factTable)) {
+      this._evaluatedStats.set(id, result);
+      const stat = this.customStats.find(s => s.id === id);
+      const card = document.getElementById(`custom-stat-${id}`);
+      if (stat && card) card.outerHTML = this._renderCustomStatCard(stat, result);
+    }
+    this._bindStatCards();
+  }
+
   private _renderCustomStatCard(stat: CustomStat, result?: CustomStatResult): string {
     let resultHtml = '';
     if (!result) {
-      resultHtml = `<div class="text-sm text-muted">No data yet.</div>`;
+      resultHtml = `<div class="text-sm text-muted">Working it out…</div>`;
     } else if (result.type === 'error') {
-      resultHtml = `<div class="custom-stat-error">⚠ ${escHtml(result.message)}</div>`;
+      resultHtml = `
+        <div class="custom-stat-error">⚠ ${escHtml(result.message)}</div>
+        <button class="btn btn-secondary btn-sm mt-2 custom-stat-regenerate" data-stat-id="${escHtml(stat.id)}"
+          ${this.customApiKey && !this._customGenerating ? '' : 'disabled'}>↻ Generate again</button>
+        ${this.customApiKey ? '' : '<p class="text-xs text-muted mt-2">Add your Claude API key above first.</p>'}`;
     } else if (result.type === 'number') {
-      resultHtml = `<div class="stat-big-number">${result.value}</div>`;
+      resultHtml = `<div class="stat-big-number">${escHtml(result.value)}</div>`;
     } else if (result.type === 'text') {
       resultHtml = `<div class="custom-stat-text-result">${escHtml(result.value)}</div>`;
     } else if (result.type === 'table') {
@@ -855,10 +886,10 @@ export class Stats {
         <tr>
           <td class="result-table-rank">${i + 1}</td>
           <td>
-            ${r.color ? `<span class="player-dot" style="background:${r.color}"></span> ` : ''}
+            ${r.color ? `<span class="player-dot" style="background:${safeColor(r.color)}"></span> ` : ''}
             ${escHtml(r.label)}
           </td>
-          <td class="result-table-val"><strong>${r.value}</strong></td>
+          <td class="result-table-val"><strong>${escHtml(r.value)}</strong></td>
         </tr>
       `).join('');
       resultHtml = `
@@ -869,7 +900,7 @@ export class Stats {
     }
 
     return `
-      <section class="card mb-3" aria-label="${escHtml(stat.name)}">
+      <section class="card mb-3" id="custom-stat-${escHtml(stat.id)}" aria-label="${escHtml(stat.name)}">
         <div class="card-header">
           <div style="flex:1;min-width:0">
             <h3 class="card-title" style="font-size:0.95rem;margin-bottom:0.15rem">${escHtml(stat.name)}</h3>
@@ -906,9 +937,10 @@ export class Stats {
 
       this._customGenerating = true;
       this.reRender();
+      let failed = false;
 
       try {
-        const code = await generateStatCode(desc, this.customApiKey, this.factTable);
+        const code = await generateStatCode(desc, this.customApiKey);
         const stat: CustomStat = {
           id: Date.now().toString(),
           name: desc.length > 60 ? desc.slice(0, 57) + '…' : desc,
@@ -916,32 +948,59 @@ export class Stats {
           code,
           createdAt: Date.now(),
         };
-        this._evaluatedStats.set(stat.id, evalCustomStat(code, this.factTable));
         this.customStats = [stat, ...this.customStats];
         saveCustomStats(this.customStats);
         showToast('Stat added!', 'success');
       } catch (err) {
+        failed = true;
         showToast(err instanceof Error ? err.message : 'Failed to generate stat', 'error');
       } finally {
         this._customGenerating = false;
         this.reRender();
+        const input = document.getElementById('custom-stat-desc') as HTMLTextAreaElement | null;
+        if (failed && input) input.value = desc;
       }
     });
 
+    this._bindStatCards();
+  }
+
+  private _bindStatCards(): void {
+    // Assigned, not added: cards that were already on the page are bound again
+    document.querySelectorAll<HTMLButtonElement>('.custom-stat-regenerate').forEach(btn => {
+      btn.onclick = async () => {
+        const stat = this.customStats.find(s => s.id === btn.dataset['statId']);
+        if (!stat) return;
+        btn.disabled = true;
+        btn.textContent = '⏳ Generating…';
+        try {
+          stat.code = await generateStatCode(stat.description, this.customApiKey);
+          saveCustomStats(this.customStats);
+          await this._evaluate([stat]);
+        } catch (err) {
+          showToast(err instanceof Error ? err.message : 'Failed to generate stat', 'error');
+          btn.disabled = false;
+          btn.textContent = '↻ Generate again';
+        }
+      };
+    });
+
     document.querySelectorAll<HTMLButtonElement>('.custom-stat-delete').forEach(btn => {
-      btn.addEventListener('click', () => {
+      btn.onclick = () => {
         const id = btn.dataset['statId'];
-        if (!id) return;
+        const stat = this.customStats.find(s => s.id === id);
+        if (!id || !stat || !confirm(`Delete the stat "${stat.name}"?`)) return;
         this.customStats = this.customStats.filter(s => s.id !== id);
         this._evaluatedStats.delete(id);
         saveCustomStats(this.customStats);
         this.reRender();
-      });
+      };
     });
   }
 
   private reRender(): void {
-    this.teardown();
+    if (!this.active) return;
+    this.destroyCharts();
     const container = document.getElementById('view-container');
     if (!container) return;
     container.innerHTML = this.render();

@@ -1,9 +1,53 @@
 import { db, createPlayer, createGame, createGameNight, createMatch, addScoreEntry } from './db';
+import { storage } from './storage';
+import { localDate } from './utils';
+import type { Records } from './merge';
 
-export async function seedDemoData(): Promise<void> {
-  const existingPlayers = await db.players.count();
-  if (existingPlayers > 0) return;
+const DEMO_NIGHTS = new Map([
+  ['Friday Night Games', 'Great session! Close games all night.'],
+  ['Game Night Extravaganza', 'Dave finally won something!'],
+]);
+const DEMO_PLAYERS = new Set(['Alice #ef4444', 'Bob #3b82f6', 'Carol #10b981', 'Dave #f59e0b']);
+const DEMO_GAMES = new Set([
+  'Catan: First to 10 victory points wins',
+  'Scrabble: Highest total word score wins',
+  'Poker: Chip count at end of session',
+]);
 
+/** The data without the untouched demo records, so they never reach a room.
+ *  Demo players and games stay if a real match uses them. */
+export function stripDemoData({ players, games, gameNights, matches, scoreEntries }: Records): Records {
+  const demoNights = new Set(gameNights.filter(n => DEMO_NIGHTS.get(n.title) === n.notes && n.notes !== undefined).map(n => n.id));
+  if (demoNights.size === 0) return { players, games, gameNights, matches, scoreEntries };
+  const keptMatches = matches.filter(m => !demoNights.has(m.gameNightId));
+  const kept = new Set(keptMatches.map(m => m.id));
+  const usedPlayers = new Set(keptMatches.flatMap(m => m.playerIds));
+  const usedGames = new Set(keptMatches.map(m => m.gameId));
+  return {
+    players: players.filter(p => usedPlayers.has(p.id!) || !DEMO_PLAYERS.has(`${p.displayName} ${p.color}`)),
+    games: games.filter(g => usedGames.has(g.id!) || !DEMO_GAMES.has(`${g.name}: ${g.rules}`)),
+    gameNights: gameNights.filter(n => !demoNights.has(n.id)),
+    matches: keptMatches,
+    scoreEntries: scoreEntries.filter(e => kept.has(e.matchId)),
+  };
+}
+
+const SEEDED_KEY = 'scorekeeper_demo_seeded';
+
+/** Fill a new, empty app with examples. Happens once, so cleared data stays cleared. */
+export async function seedDemoData(usesRoom: boolean): Promise<void> {
+  if (storage.getItem(SEEDED_KEY)) return;
+  const tables = [db.players, db.games, db.gameNights, db.matches, db.scoreEntries];
+  if (!usesRoom) {
+    await db.transaction('rw', tables, async () => {
+      const counts = await Promise.all(tables.map(t => t.count()));
+      if (counts.every(n => n === 0)) await addDemoRecords();
+    });
+  }
+  storage.setItem(SEEDED_KEY, '1');
+}
+
+async function addDemoRecords(): Promise<void> {
   const now = Date.now();
   const day = 86400000;
 
@@ -38,7 +82,7 @@ export async function seedDemoData(): Promise<void> {
   const night1Date = new Date(now - 14 * day);
   const night1Id = await createGameNight({
     title: 'Friday Night Games',
-    date: night1Date.toISOString().split('T')[0],
+    date: localDate(night1Date),
     notes: 'Great session! Close games all night.',
     createdAt: now - 14 * day,
   });
@@ -109,7 +153,7 @@ export async function seedDemoData(): Promise<void> {
   const night2Date = new Date(now - 7 * day);
   const night2Id = await createGameNight({
     title: 'Game Night Extravaganza',
-    date: night2Date.toISOString().split('T')[0],
+    date: localDate(night2Date),
     notes: 'Dave finally won something!',
     createdAt: now - 7 * day,
   });
@@ -174,6 +218,4 @@ export async function seedDemoData(): Promise<void> {
       });
     }
   }
-
-  console.log('[Demo] Seeded demo data successfully');
 }

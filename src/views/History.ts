@@ -1,10 +1,16 @@
 import {
   getGameNights, getMatchesForNight, getScoreEntriesForMatch,
-  deleteGameNight, createMatch, reopenMatch, db
+  deleteGameNight, deleteMatch, createMatch, reopenMatch, deletedPlayer, deletedGame, db
 } from '../db';
+import { hasOverlay } from '../dialog';
+import { canonical } from '../merge';
 import { navigate } from '../router';
+import { tabStorage } from '../storage';
 import { showToast } from '../toast';
-import { escHtml, computeRoundDurations, formatDuration } from '../utils';
+import { escHtml, safeColor, computeRoundDurations, formatDuration, matchStart } from '../utils';
+import { matchStandings, matchWinnerIds, phaseLabel, roundLabel } from '../ranking';
+import { getTotalPhases } from '../round-entry';
+import { dateFromPreset } from '../query-engine';
 import { PlayerOrderPicker } from '../player-order';
 import type { GameNight, Match, Player, Game, ScoreEntry } from '../types';
 
@@ -15,10 +21,11 @@ interface NightWithMatches {
 
 interface MatchDetails {
   match: Match;
-  game: Game | undefined;
+  game: Game;
   players: Player[];
-  winner: Player | undefined;
-  playerTotals: { player: Player; total: number }[];
+  winners: Player[];
+  /** Best first. */
+  playerTotals: { player: Player; total: number; phase?: number }[];
   entries: ScoreEntry[];
 }
 
@@ -31,6 +38,8 @@ export class History {
   private filterDateFrom: string = '';
   private filterDateTo: string = '';
   private sortOrder: 'desc' | 'asc' = 'desc';
+  private openNights = new Set<number>();
+  private active = true;
 
   async load(): Promise<void> {
     const [nights, players, games] = await Promise.all([
@@ -46,28 +55,16 @@ export class History {
         const matches = await getMatchesForNight(night.id!);
         const matchDetails = await Promise.all(
           matches.map(async (match) => {
-            const game = games.find(g => g.id === match.gameId);
-            const matchPlayers = match.playerIds
-              .map(pid => players.find(p => p.id === pid))
-              .filter((p): p is Player => p !== undefined);
-            const winner = match.winnerId !== undefined
-              ? players.find(p => p.id === match.winnerId)
-              : undefined;
-
+            const game = games.find(g => g.id === match.gameId) ?? deletedGame(match.gameId);
+            const matchPlayers = match.playerIds.map(pid => players.find(p => p.id === pid) ?? deletedPlayer(pid));
             const entries = await getScoreEntriesForMatch(match.id!);
-            const playerTotals = matchPlayers.map(p => {
-              const pEntries = entries.filter(e => e.playerId === p.id);
-              const total = pEntries.reduce((s, e) => s + e.value, 0);
-              return { player: p, total };
-            });
-
-            if (game?.scoringMode === 'low') {
-              playerTotals.sort((a, b) => a.total - b.total);
-            } else {
-              playerTotals.sort((a, b) => b.total - a.total);
-            }
-
-            return { match, game, players: matchPlayers, winner, playerTotals, entries };
+            const winnerIds = matchWinnerIds(match, game, entries);
+            return {
+              match, game, players: matchPlayers, entries,
+              winners: matchPlayers.filter(p => winnerIds.includes(p.id!)),
+              playerTotals: matchStandings(match, game, entries).map(({ playerId, total, phase }) =>
+                ({ player: matchPlayers.find(p => p.id === playerId)!, total, phase })),
+            };
           })
         );
         return { night, matches: matchDetails };
@@ -106,39 +103,26 @@ export class History {
     return result;
   }
 
-  private dateFromPreset(preset: string): string {
-    if (!preset) return '';
-    const d = new Date();
-    switch (preset) {
-      case '30d':  d.setDate(d.getDate() - 30); break;
-      case '3mo':  d.setMonth(d.getMonth() - 3); break;
-      case '6mo':  d.setMonth(d.getMonth() - 6); break;
-      case '1yr':  d.setFullYear(d.getFullYear() - 1); break;
-      default: return '';
-    }
-    return d.toISOString().slice(0, 10);
-  }
-
   render(): string {
     const filtered = this.getFilteredNights();
 
     const playerFilterBtns = [
       `<button class="tab-btn ${this.filterPlayerId === null ? 'active' : ''}" data-player-filter="null">All Players</button>`,
       ...this.allPlayers.map(p =>
-        `<button class="tab-btn ${this.filterPlayerId === p.id ? 'active' : ''}" data-player-filter="${p.id}">
-          <span class="player-dot" style="background:${p.color}"></span>
+        `<button class="tab-btn ${this.filterPlayerId === p.id ? 'active' : ''}" data-player-filter="${escHtml(p.id)}">
+          <span class="player-dot" style="background:${safeColor(p.color)}"></span>
           ${escHtml(p.displayName)}
         </button>`
       )
     ].join('');
 
     const gameOptions = this.allGames.map(g =>
-      `<option value="${g.id}" ${this.filterGameId === g.id ? 'selected' : ''}>${escHtml(g.name)}</option>`
+      `<option value="${escHtml(g.id)}" ${this.filterGameId === g.id ? 'selected' : ''}>${escHtml(g.name)}</option>`
     ).join('');
 
     const datePresets: [string, string][] = [['', 'All'], ['30d', '30d'], ['3mo', '3mo'], ['6mo', '6mo'], ['1yr', '1yr']];
     const activePreset = datePresets.find(([val]) =>
-      this.filterDateFrom === this.dateFromPreset(val) && !this.filterDateTo
+      this.filterDateFrom === dateFromPreset(val) && !this.filterDateTo
     )?.[0] ?? null;
 
     let nightsHtml = '';
@@ -208,12 +192,17 @@ export class History {
 
   private renderNightItem(item: NightWithMatches): string {
     const { night, matches } = item;
-    const highlightId = sessionStorage.getItem('highlight-night');
+    const highlightId = tabStorage.getItem('highlight-night');
     const isHighlighted = String(night.id) === highlightId;
-    if (isHighlighted) sessionStorage.removeItem('highlight-night');
+    if (isHighlighted) {
+      tabStorage.removeItem('highlight-night');
+      this.openNights.add(night.id!);
+    }
+    const isOpen = this.openNights.has(night.id!);
 
     const completedMatches = matches.filter(m => m.match.status === 'completed');
-    const activeMatches = matches.filter(m => m.match.status === 'active');
+    const lastUsed = (m: MatchDetails): number => Math.max(matchStart(m.match), ...m.entries.map(e => e.createdAt));
+    const activeMatches = matches.filter(m => m.match.status === 'active').sort((a, b) => lastUsed(b) - lastUsed(a));
 
     const meta = [
       `${matches.length} match${matches.length !== 1 ? 'es' : ''}`,
@@ -224,28 +213,28 @@ export class History {
     const matchesHtml = matches.map(md => this.renderMatchDetail(md)).join('');
 
     return `
-      <div class="history-item ${isHighlighted ? 'highlighted' : ''}" id="night-${night.id}" data-night-id="${night.id}">
-        <div class="history-header" role="button" aria-expanded="false" aria-controls="night-body-${night.id}" tabindex="0" aria-label="Toggle ${escHtml(night.title)}">
+      <div class="history-item ${isHighlighted ? 'highlighted' : ''}" id="night-${escHtml(night.id)}" data-night-id="${escHtml(night.id)}">
+        <div class="history-header" role="button" aria-expanded="${isOpen}" aria-controls="night-body-${escHtml(night.id)}" tabindex="0" aria-label="Toggle ${escHtml(night.title)}">
           <div>
-            <div class="history-date">${this.formatDate(night.date)}</div>
+            <div class="history-date">${escHtml(this.formatDate(night.date))}</div>
             <div class="history-title">${escHtml(night.title)}</div>
             <div class="history-meta">${meta}</div>
           </div>
           <svg class="expand-icon" width="20" height="20" viewBox="0 0 24 24" fill="none"
             stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"
-            style="flex-shrink:0; transition: transform 0.2s; color:var(--text-muted)">
+            style="flex-shrink:0; transition: transform 0.2s; color:var(--text-muted)${isOpen ? '; transform:rotate(180deg)' : ''}">
             <polyline points="6 9 12 15 18 9"></polyline>
           </svg>
         </div>
-        <div class="history-body ${isHighlighted ? 'open' : ''}" id="night-body-${night.id}">
+        <div class="history-body ${isOpen ? 'open' : ''}" id="night-body-${escHtml(night.id)}">
           ${night.notes ? `<p class="text-sm text-muted" style="padding: 0.5rem 0; font-style:italic">${escHtml(night.notes)}</p>` : ''}
           ${matchesHtml}
           <div style="padding-top:0.75rem; display:flex; justify-content:flex-end; gap:0.5rem; border-top: 1px solid var(--border); margin-top: 0.5rem">
-            ${activeMatches.length > 0 ? `<button class="btn btn-primary btn-sm resume-btn" data-match-id="${activeMatches[0].match.id}">Resume Match</button>` : ''}
-            <button class="btn btn-secondary btn-sm add-match-btn" data-night-id="${night.id}" aria-label="Add match to ${escHtml(night.title)}">
+            ${activeMatches.length > 0 ? `<button class="btn btn-primary btn-sm resume-btn" data-match-id="${escHtml(activeMatches[0].match.id)}">Resume Match</button>` : ''}
+            <button class="btn btn-secondary btn-sm add-match-btn" data-night-id="${escHtml(night.id)}" aria-label="Add match to ${escHtml(night.title)}">
               + Add Match
             </button>
-            <button class="btn btn-danger btn-sm delete-night-btn" data-night-id="${night.id}" aria-label="Delete ${escHtml(night.title)}">
+            <button class="btn btn-danger btn-sm delete-night-btn" data-night-id="${escHtml(night.id)}" aria-label="Delete ${escHtml(night.title)}">
               Delete Night
             </button>
           </div>
@@ -254,17 +243,23 @@ export class History {
     `;
   }
 
+  private scoreText(game: Game, { total, phase }: MatchDetails['playerTotals'][number]): string {
+    if (phase === undefined) return escHtml(total);
+    const reached = phase > getTotalPhases(game.roundLabels) ? 'All phases' : phaseLabel(game, phase);
+    return `${escHtml(reached)} · ${escHtml(total)} pts`;
+  }
+
   private renderMatchDetail(md: MatchDetails): string {
     const statusBadge = md.match.status === 'completed'
       ? '<span class="badge badge-success" style="font-size:0.7rem">Done</span>'
       : '<span class="badge badge-primary" style="font-size:0.7rem">Active</span>';
 
-    const scoresHtml = md.playerTotals.map((pt, i) => `
+    const scoresHtml = md.playerTotals.map(pt => `
       <div class="flex items-center gap-2" style="padding: 3px 0">
-        ${i === 0 && md.match.status === 'completed' ? '🏆' : ''}
-        <span class="player-dot" style="background:${pt.player.color}"></span>
+        ${md.winners.includes(pt.player) ? '🏆' : ''}
+        <span class="player-dot" style="background:${safeColor(pt.player.color)}"></span>
         <span class="text-sm">${escHtml(pt.player.displayName)}</span>
-        <span class="text-sm font-semibold" style="margin-left:auto">${pt.total}</span>
+        <span class="text-sm font-semibold" style="margin-left:auto">${this.scoreText(md.game, pt)}</span>
       </div>
     `).join('');
 
@@ -275,12 +270,13 @@ export class History {
     return `
       <div class="match-result">
         <div class="match-result-title">
-          ${md.game ? escHtml(md.game.name) : 'Unknown Game'}
+          ${escHtml(md.game.name)}
           ${statusBadge}
-          ${md.winner ? `<span class="winner-label">🏆 ${escHtml(md.winner.displayName)}</span>` : ''}
+          ${md.winners.length > 0 ? `<span class="winner-label">🏆 ${escHtml(md.winners.map(p => p.displayName).join(' & '))}</span>` : ''}
           <span style="margin-left:auto;display:flex;gap:0.35rem;align-items:center">
-            ${hasRounds ? `<button class="btn btn-sm btn-secondary view-scores-btn" data-match-id="${md.match.id}" style="font-size:0.7rem;padding:2px 8px">📊 ${maxRound} round${maxRound !== 1 ? 's' : ''}</button>` : ''}
-            ${isCompleted ? `<button class="btn btn-sm btn-secondary reopen-match-btn" data-match-id="${md.match.id}" style="font-size:0.7rem;padding:2px 8px">↩ Re-open</button>` : ''}
+            ${hasRounds ? `<button class="btn btn-sm btn-secondary view-scores-btn" data-match-id="${escHtml(md.match.id)}" style="font-size:0.7rem;padding:2px 8px">📊 ${maxRound} round${maxRound !== 1 ? 's' : ''}</button>` : ''}
+            ${isCompleted ? `<button class="btn btn-sm btn-secondary reopen-match-btn" data-match-id="${escHtml(md.match.id)}" style="font-size:0.7rem;padding:2px 8px">↩ Re-open</button>` : ''}
+            <button class="btn btn-sm btn-secondary delete-match-btn" data-match-id="${escHtml(md.match.id)}" style="font-size:0.7rem;padding:2px 8px" aria-label="Delete this ${escHtml(md.game.name)} match">🗑</button>
           </span>
         </div>
         <div style="padding-left: 0.25rem">
@@ -294,12 +290,8 @@ export class History {
     const md = this.nights.flatMap(n => n.matches).find(m => m.match.id === matchId);
     if (!md) return;
 
-    const isPhase10 = md.game?.scoringMode === 'phase10';
-    const labels = md.game?.roundLabels;
+    const isPhase10 = md.game.scoringMode === 'phase10';
     const rounds = [...new Set(md.entries.map(e => e.roundNumber))].sort((a, b) => a - b);
-
-    const roundLabel = (rn: number): string =>
-      labels && labels.length >= rn ? labels[rn - 1] : `Round ${rn}`;
 
     const isFirstOutFn = (note?: string): boolean => {
       if (note === 'first_out') return true;
@@ -310,15 +302,15 @@ export class History {
       return false;
     };
 
-    const roundDurations = computeRoundDurations(md.entries, md.match.createdAt);
+    const roundDurations = computeRoundDurations(md.match, md.entries);
 
     // Header: players in match order
     const headerCells = md.players.map(p =>
-      `<th style="background:${p.color}22; border-bottom:2px solid ${p.color}">
+      `<th style="background:${safeColor(p.color)}22; border-bottom:2px solid ${safeColor(p.color)}">
         <div class="flex items-center gap-1 justify-center">
-          <span class="player-dot" style="background:${p.color}; flex-shrink:0"></span>
+          <span class="player-dot" style="background:${safeColor(p.color)}; flex-shrink:0"></span>
           <span>${escHtml(p.displayName)}</span>
-          ${md.winner?.id === p.id ? ' 🏆' : ''}
+          ${md.winners.includes(p) ? ' 🏆' : ''}
         </div>
       </th>`
     ).join('');
@@ -326,7 +318,7 @@ export class History {
     // Totals row
     const totalCells = md.players.map(p => {
       const pt = md.playerTotals.find(t => t.player.id === p.id);
-      return `<td class="score-table-footer">${pt?.total ?? 0}</td>`;
+      return `<td class="score-table-footer">${escHtml(pt?.total ?? 0)}</td>`;
     }).join('');
 
     // Running cumulative totals per round
@@ -354,24 +346,24 @@ export class History {
         if (isPhase10) {
           try {
             const data = JSON.parse(entry.note ?? '{}') as { phase?: number; completed?: boolean; firstOut?: boolean };
-            const phaseLabel = data.phase ? `Ph.${data.phase}` : '';
+            const phaseLabel = data.phase ? `Ph.${escHtml(data.phase)}` : '';
             const completedMark = data.completed ? ' ✓' : '';
             const foMark = data.firstOut ? ' ⚡' : '';
-            return `<td class="score-table-score">${phaseLabel}${completedMark}${foMark}<br><small>${entry.value}pts</small></td>`;
+            return `<td class="score-table-score">${phaseLabel}${completedMark}${foMark}<br><small>${escHtml(entry.value)}pts</small></td>`;
           } catch { /* fall through */ }
         }
         const fo = isFirstOutFn(entry.note);
-        return `<td class="score-table-score">${fo ? '⚡ ' : ''}${entry.value}</td>`;
+        return `<td class="score-table-score">${fo ? '⚡ ' : ''}${escHtml(entry.value)}</td>`;
       }).join('');
 
       const runCells = md.players.map(p => {
         const cum = runningTotals.get(rn)?.get(p.id!) ?? 0;
-        return `<td class="score-table-total">= ${cum}</td>`;
+        return `<td class="score-table-total">= ${escHtml(cum)}</td>`;
       }).join('');
 
       rowsHtml += `
         <tr class="score-table-round-row">
-          <td class="score-table-label">${escHtml(roundLabel(rn))}${durHtml}</td>
+          <td class="score-table-label">${escHtml(roundLabel(md.game, rn))}${durHtml}</td>
           ${scoreCells}
         </tr>
         <tr class="score-table-total-row">
@@ -382,6 +374,7 @@ export class History {
 
     const modal = document.createElement('div');
     modal.id = 'score-table-modal';
+    modal.className = 'modal-host';
     modal.setAttribute('role', 'dialog');
     modal.setAttribute('aria-modal', 'true');
     modal.setAttribute('aria-label', 'Score Table');
@@ -389,7 +382,7 @@ export class History {
       <div class="modal-backdrop"></div>
       <div class="modal-sheet">
         <div class="modal-header">
-          <h2 class="modal-title">${md.game ? escHtml(md.game.name) : 'Score Table'}</h2>
+          <h2 class="modal-title">${escHtml(md.game.name)}</h2>
           <button class="icon-btn modal-close-btn" aria-label="Close">✕</button>
         </div>
         <div class="score-table-wrapper" style="overflow:auto;flex:1">
@@ -420,20 +413,21 @@ export class History {
     const existing = document.getElementById('add-match-modal');
     if (existing) existing.remove();
 
-    const gameOptions = this.allGames.map(g =>
-      `<option value="${g.id}">${escHtml(g.name)}</option>`
+    const gameOptions = this.allGames.filter(g => !g.archived).map(g =>
+      `<option value="${escHtml(g.id)}">${escHtml(g.name)}</option>`
     ).join('');
 
-    const playerChecks = this.allPlayers.map(p => `
+    const playerChecks = this.allPlayers.filter(p => p.active).map(p => `
       <label class="flex items-center gap-2" style="padding:0.25rem 0; cursor:pointer">
-        <input type="checkbox" name="player" value="${p.id}" style="accent-color:${p.color}">
-        <span class="player-dot" style="background:${p.color}"></span>
+        <input type="checkbox" name="player" value="${escHtml(p.id)}" style="accent-color:${safeColor(p.color)}">
+        <span class="player-dot" style="background:${safeColor(p.color)}"></span>
         <span>${escHtml(p.displayName)}</span>
       </label>
     `).join('');
 
     const modal = document.createElement('div');
     modal.id = 'add-match-modal';
+    modal.className = 'modal-host';
     modal.setAttribute('role', 'dialog');
     modal.setAttribute('aria-modal', 'true');
     modal.setAttribute('aria-label', 'Add Match');
@@ -561,7 +555,7 @@ export class History {
     // Date preset buttons
     document.querySelectorAll<HTMLButtonElement>('[data-date-preset]').forEach(btn => {
       btn.addEventListener('click', () => {
-        this.filterDateFrom = this.dateFromPreset(btn.dataset['datePreset'] ?? '');
+        this.filterDateFrom = dateFromPreset(btn.dataset['datePreset'] ?? '');
         this.filterDateTo = '';
         const toEl = document.getElementById('date-to') as HTMLInputElement | null;
         if (toEl) toEl.value = '';
@@ -585,6 +579,12 @@ export class History {
       this.refreshList();
     });
 
+    this.bindList();
+    document.querySelector('.history-item.highlighted')?.scrollIntoView({ block: 'center' });
+  }
+
+  /** Listeners inside the list, which is redrawn on every filter change. */
+  private bindList(): void {
     // Toggle expand
     document.querySelectorAll('.history-header').forEach(header => {
       const toggle = () => {
@@ -594,6 +594,8 @@ export class History {
         if (!body) return;
         const isOpen = body.classList.contains('open');
         body.classList.toggle('open', !isOpen);
+        if (isOpen) this.openNights.delete(Number(nightId));
+        else this.openNights.add(Number(nightId));
         if (icon) icon.style.transform = !isOpen ? 'rotate(180deg)' : '';
         header.setAttribute('aria-expanded', String(!isOpen));
       };
@@ -624,6 +626,24 @@ export class History {
         } catch (err) {
           console.error(err);
           showToast('Failed to delete game night', 'error');
+        }
+      });
+    });
+
+    // Delete match buttons
+    document.querySelectorAll<HTMLButtonElement>('.delete-match-btn').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        const id = Number(btn.dataset['matchId']);
+        const md = this.nights.flatMap(n => n.matches).find(m => m.match.id === id);
+        if (!md || !confirm(`Delete this ${md.game.name} match and its scores? This cannot be undone.`)) return;
+        try {
+          await deleteMatch(id);
+          await this.load();
+          if (this.active) this.refreshList();
+          showToast('Match deleted', 'info');
+        } catch (err) {
+          console.error(err);
+          showToast('Failed to delete match', 'error');
         }
       });
     });
@@ -673,6 +693,21 @@ export class History {
     });
   }
 
+  async refresh(): Promise<void> {
+    if (hasOverlay()) return; // a dialog is open on top of the list
+    const state = (): string => canonical([this.nights, this.allPlayers, this.allGames]);
+    const before = state();
+    await this.load();
+    const container = document.getElementById('view-container');
+    if (!this.active || !container || hasOverlay() || state() === before) return;
+    container.innerHTML = this.render();
+    this.afterRender();
+  }
+
+  teardown(): void {
+    this.active = false;
+  }
+
   private refreshList(): void {
     const list = document.getElementById('nights-list');
     if (!list) return;
@@ -687,7 +722,7 @@ export class History {
       `;
     } else {
       list.innerHTML = filtered.map(item => this.renderNightItem(item)).join('');
-      this.afterRender();
+      this.bindList();
     }
 
     // Update filter active states
@@ -698,7 +733,7 @@ export class History {
     const gameSelect = document.getElementById('game-filter-select') as HTMLSelectElement | null;
     if (gameSelect) gameSelect.value = this.filterGameId !== null ? String(this.filterGameId) : '';
     const activePreset = ['', '30d', '3mo', '6mo', '1yr'].find(val =>
-      this.filterDateFrom === this.dateFromPreset(val) && !this.filterDateTo
+      this.filterDateFrom === dateFromPreset(val) && !this.filterDateTo
     ) ?? null;
     document.querySelectorAll<HTMLButtonElement>('[data-date-preset]').forEach(btn => {
       btn.classList.toggle('active', btn.dataset['datePreset'] === activePreset);

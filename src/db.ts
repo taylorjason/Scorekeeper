@@ -1,4 +1,8 @@
 import Dexie, { type Table } from 'dexie';
+import { scopedName } from './storage';
+import { FALLBACK_COLOR, matchStart } from './utils';
+import { validateAppData } from './validate';
+import { changes, emptyRecords, TABLES, type Records } from './merge';
 import type { Player, Game, GameNight, Match, ScoreEntry, StatSnapshot, AppData, RoundComment } from './types';
 
 export class ScorekeeperDB extends Dexie {
@@ -10,7 +14,7 @@ export class ScorekeeperDB extends Dexie {
   statSnapshots!: Table<StatSnapshot, number>;
 
   constructor() {
-    super('ScorekeeperDB');
+    super(scopedName('ScorekeeperDB'));
     // Dexie v3 multiplies declared versions by 10 internally (version 1 → IDB 10,
     // version 2 → IDB 20). Keep version 1 so existing IDB-10 browsers upgrade
     // cleanly, and add version 2 so browsers already at IDB-20 open without error.
@@ -35,7 +39,7 @@ export class ScorekeeperDB extends Dexie {
 
 export const db = new ScorekeeperDB();
 
-function notifyChange(): void {
+export function notifyChange(): void {
   window.dispatchEvent(new CustomEvent('scorekeeper:datachanged'));
 }
 
@@ -45,9 +49,18 @@ export async function getPlayers(): Promise<Player[]> {
   return db.players.toArray();
 }
 
-export async function getActivePlayers(): Promise<Player[]> {
-  const all = await db.players.toArray();
-  return all.filter(p => p.active);
+/** The players with these IDs, in that order, with a stand-in for deleted ones. */
+export async function getPlayersById(ids: number[]): Promise<Player[]> {
+  const found = await db.players.bulkGet(ids);
+  return found.map((p, i) => p ?? deletedPlayer(ids[i]));
+}
+
+export function deletedPlayer(id: number): Player {
+  return { id, displayName: 'Deleted player', color: FALLBACK_COLOR, active: false, createdAt: 0 };
+}
+
+export function deletedGame(id: number): Game {
+  return { id, name: 'Deleted game', scoringMode: 'high', createdAt: 0 };
 }
 
 export async function createPlayer(data: Omit<Player, 'id'>): Promise<number> {
@@ -61,9 +74,18 @@ export async function updatePlayer(id: number, changes: Partial<Player>): Promis
   notifyChange();
 }
 
-export async function deletePlayer(id: number): Promise<void> {
-  await db.players.delete(id);
+/** Remove a player. One who is in a match is only archived, so the match keeps its history. */
+export async function deletePlayer(id: number): Promise<'archived' | 'deleted'> {
+  const result = await db.transaction('rw', db.players, db.matches, async () => {
+    if (await db.matches.filter(m => m.playerIds.includes(id)).count() > 0) {
+      await db.players.update(id, { archived: true, active: false });
+      return 'archived';
+    }
+    await db.players.delete(id);
+    return 'deleted';
+  });
   notifyChange();
+  return result;
 }
 
 // ─── Games ──────────────────────────────────────────────────────────────────
@@ -83,9 +105,18 @@ export async function updateGame(id: number, changes: Partial<Game>): Promise<vo
   notifyChange();
 }
 
-export async function deleteGame(id: number): Promise<void> {
-  await db.games.delete(id);
+/** Remove a game. One with matches is only archived, so they keep their name and rules. */
+export async function deleteGame(id: number): Promise<'archived' | 'deleted'> {
+  const result = await db.transaction('rw', db.games, db.matches, async () => {
+    if (await db.matches.where('gameId').equals(id).count() > 0) {
+      await db.games.update(id, { archived: true });
+      return 'archived';
+    }
+    await db.games.delete(id);
+    return 'deleted';
+  });
   notifyChange();
+  return result;
 }
 
 // ─── Game Nights ─────────────────────────────────────────────────────────────
@@ -101,8 +132,10 @@ export async function updateGameNight(id: number, changes: Partial<GameNight>): 
   notifyChange();
 }
 
+/** All game nights, the newest date first. */
 export async function getGameNights(): Promise<GameNight[]> {
-  return db.gameNights.orderBy('createdAt').reverse().toArray();
+  const nights = await db.gameNights.toArray();
+  return nights.sort((a, b) => b.date.localeCompare(a.date) || b.createdAt - a.createdAt);
 }
 
 export async function getGameNight(id: number): Promise<GameNight | undefined> {
@@ -110,16 +143,17 @@ export async function getGameNight(id: number): Promise<GameNight | undefined> {
 }
 
 export async function deleteGameNight(id: number): Promise<void> {
-  // Delete all associated matches and score entries
-  const matches = await db.matches.where('gameNightId').equals(id).toArray();
-  for (const match of matches) {
-    if (match.id !== undefined) {
-      await db.scoreEntries.where('matchId').equals(match.id).delete();
-    }
-  }
-  await db.matches.where('gameNightId').equals(id).delete();
-  await db.gameNights.delete(id);
+  await db.transaction('rw', db.gameNights, db.matches, db.scoreEntries, async () => {
+    const matchIds = await db.matches.where('gameNightId').equals(id).primaryKeys();
+    await removeMatches(matchIds);
+    await db.gameNights.delete(id);
+  });
   notifyChange();
+}
+
+async function removeMatches(ids: number[]): Promise<void> {
+  await db.scoreEntries.where('matchId').anyOf(ids).delete();
+  await db.matches.bulkDelete(ids);
 }
 
 // ─── Matches ─────────────────────────────────────────────────────────────────
@@ -142,7 +176,8 @@ export async function setRoundComment(id: number, roundComment: RoundComment): P
 export async function reopenMatch(id: number): Promise<void> {
   await db.matches.where('id').equals(id).modify((m: Match) => {
     m.status = 'active';
-    delete (m as Partial<Match>).winnerId;
+    delete m.winnerId;
+    delete m.winnerIds;
   });
   notifyChange();
 }
@@ -155,8 +190,33 @@ export async function getMatchesForNight(gameNightId: number): Promise<Match[]> 
   return db.matches.where('gameNightId').equals(gameNightId).toArray();
 }
 
+export async function deleteMatch(id: number): Promise<void> {
+  await db.transaction('rw', db.matches, db.scoreEntries, () => removeMatches([id]));
+  notifyChange();
+}
+
+/** Note when a match is first opened for scoring, so a later match of the night
+ *  doesn't count the earlier ones as part of its first round. */
+export async function markStarted(id: number): Promise<number | null> {
+  const startedAt = Date.now();
+  const marked = await db.transaction('rw', db.matches, db.scoreEntries, async () => {
+    const match = await db.matches.get(id);
+    if (match?.status !== 'active' || match.startedAt !== undefined) return false;
+    if (await db.scoreEntries.where('matchId').equals(id).count() > 0) return false;
+    await db.matches.update(id, { startedAt });
+    return true;
+  });
+  if (marked) notifyChange();
+  return marked ? startedAt : null;
+}
+
+/** The active match used last. */
 export async function getActiveMatch(): Promise<Match | undefined> {
-  return db.matches.where('status').equals('active').first();
+  const matches = await db.matches.where('status').equals('active').toArray();
+  const last = new Map(matches.map(m => [m.id!, matchStart(m)]));
+  await db.scoreEntries.where('matchId').anyOf([...last.keys()])
+    .each(e => { last.set(e.matchId, Math.max(last.get(e.matchId)!, e.createdAt)); });
+  return matches.sort((a, b) => last.get(b.id!)! - last.get(a.id!)!)[0];
 }
 
 // ─── Score Entries ────────────────────────────────────────────────────────────
@@ -169,142 +229,6 @@ export async function addScoreEntry(data: Omit<ScoreEntry, 'id'>): Promise<numbe
 
 export async function getScoreEntriesForMatch(matchId: number): Promise<ScoreEntry[]> {
   return db.scoreEntries.where('matchId').equals(matchId).sortBy('createdAt');
-}
-
-export async function deleteLastScoreEntry(matchId: number): Promise<boolean> {
-  const entries = await db.scoreEntries
-    .where('matchId')
-    .equals(matchId)
-    .sortBy('createdAt');
-  if (entries.length === 0) return false;
-
-  const maxRound = Math.max(...entries.map(e => e.roundNumber));
-
-  const toDelete = entries.filter(e => e.roundNumber === maxRound);
-  for (const entry of toDelete) {
-    if (entry.id !== undefined) await db.scoreEntries.delete(entry.id);
-  }
-
-  notifyChange();
-  return true;
-}
-
-// ─── Stats ────────────────────────────────────────────────────────────────────
-
-export interface PlayerGameStats {
-  gameId: number;
-  gameName: string;
-  wins: number;
-  losses: number;
-  avgScore: number;
-  gamesPlayed: number;
-}
-
-export async function computePlayerStats(playerId: number): Promise<{
-  totalWins: number;
-  totalLosses: number;
-  winRate: number;
-  avgScore: number;
-  gamesPlayed: number;
-  gameBreakdown: PlayerGameStats[];
-}> {
-  const matches = await db.matches
-    .where('status')
-    .equals('completed')
-    .toArray();
-
-  // Filter matches this player participated in
-  const playerMatches = matches.filter(m => m.playerIds.includes(playerId));
-
-  if (playerMatches.length === 0) {
-    return {
-      totalWins: 0,
-      totalLosses: 0,
-      winRate: 0,
-      avgScore: 0,
-      gamesPlayed: 0,
-      gameBreakdown: [],
-    };
-  }
-
-  let totalWins = 0;
-  let totalLosses = 0;
-  let totalScore = 0;
-  let scoreCount = 0;
-
-  const gameMap: Map<number, PlayerGameStats> = new Map();
-
-  for (const match of playerMatches) {
-    if (match.gameId === undefined) continue;
-
-    const isWin = match.winnerId === playerId;
-    if (isWin) totalWins++;
-    else totalLosses++;
-
-    // Get entries for this match and player
-    const entries = await db.scoreEntries
-      .where('matchId')
-      .equals(match.id!)
-      .toArray();
-    const playerEntries = entries.filter(e => e.playerId === playerId);
-    const matchTotal = playerEntries.reduce((sum, e) => sum + e.value, 0);
-    if (playerEntries.length > 0) {
-      totalScore += matchTotal;
-      scoreCount++;
-    }
-
-    // Per-game breakdown
-    const existing = gameMap.get(match.gameId) ?? {
-      gameId: match.gameId,
-      gameName: '',
-      wins: 0,
-      losses: 0,
-      avgScore: 0,
-      gamesPlayed: 0,
-    };
-    existing.gamesPlayed++;
-    if (isWin) existing.wins++;
-    else existing.losses++;
-    // We'll compute avgScore after
-    gameMap.set(match.gameId, existing);
-  }
-
-  // Fetch game names
-  const games = await db.games.toArray();
-  const gameNameMap = new Map(games.map(g => [g.id!, g.name]));
-
-  const gameBreakdown: PlayerGameStats[] = [];
-  for (const [gameId, stats] of gameMap.entries()) {
-    stats.gameName = gameNameMap.get(gameId) ?? 'Unknown';
-    // Compute avgScore per game
-    const gameMatches = playerMatches.filter(m => m.gameId === gameId);
-    let gameScore = 0;
-    let gameScoreCount = 0;
-    for (const gm of gameMatches) {
-      const entries = await db.scoreEntries
-        .where('matchId')
-        .equals(gm.id!)
-        .toArray();
-      const pe = entries.filter(e => e.playerId === playerId);
-      if (pe.length > 0) {
-        gameScore += pe.reduce((s, e) => s + e.value, 0);
-        gameScoreCount++;
-      }
-    }
-    stats.avgScore = gameScoreCount > 0 ? Math.round(gameScore / gameScoreCount) : 0;
-    gameBreakdown.push(stats);
-  }
-
-  return {
-    totalWins,
-    totalLosses,
-    winRate: playerMatches.length > 0
-      ? Math.round((totalWins / playerMatches.length) * 100)
-      : 0,
-    avgScore: scoreCount > 0 ? Math.round(totalScore / scoreCount) : 0,
-    gamesPlayed: playerMatches.length,
-    gameBreakdown,
-  };
 }
 
 // ─── Export / Import ──────────────────────────────────────────────────────────
@@ -329,25 +253,33 @@ export async function exportAll(): Promise<AppData> {
   };
 }
 
-export async function importAll(data: AppData, skipEvent = false): Promise<void> {
-  await db.transaction('rw', [
-    db.players,
-    db.games,
-    db.gameNights,
-    db.matches,
-    db.scoreEntries,
-  ], async () => {
-    await db.players.clear();
-    await db.games.clear();
-    await db.gameNights.clear();
-    await db.matches.clear();
-    await db.scoreEntries.clear();
+/** Replace all data. Throws InvalidDataError, before anything is cleared, if `input` is not a valid export. */
+export async function importAll(input: unknown): Promise<void> {
+  const data = validateAppData(input);
+  await rewriteAll(() => data);
+  notifyChange();
+}
 
-    if (data.players?.length) await db.players.bulkAdd(data.players);
-    if (data.games?.length) await db.games.bulkAdd(data.games);
-    if (data.gameNights?.length) await db.gameNights.bulkAdd(data.gameNights);
-    if (data.matches?.length) await db.matches.bulkAdd(data.matches);
-    if (data.scoreEntries?.length) await db.scoreEntries.bulkAdd(data.scoreEntries);
+export async function clearAll(): Promise<void> {
+  await rewriteAll(emptyRecords);
+  notifyChange();
+}
+
+/** Read everything, let `change` decide what it should be, and write only the
+ *  records that differ, all in one transaction. Return null to change nothing.
+ *  Does not announce the change. */
+export async function rewriteAll(change: (current: Records) => Records | null): Promise<void> {
+  const tables = TABLES.map(t => db[t] as Table<never, number>);
+  await db.transaction('rw', tables, async () => {
+    const current = Object.fromEntries(await Promise.all(
+      TABLES.map(async (t, i) => [t, await tables[i].toArray()] as const),
+    )) as unknown as Records;
+    const next = change(current);
+    if (!next) return;
+    const diff = changes(current, next);
+    for (const [i, t] of TABLES.entries()) {
+      await tables[i].bulkDelete(diff[t].remove);
+      await tables[i].bulkPut(diff[t].put as never[]);
+    }
   });
-  if (!skipEvent) notifyChange();
 }

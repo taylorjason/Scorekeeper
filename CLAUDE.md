@@ -37,6 +37,7 @@ src/
 ├── router.ts         # parseRoute / navigate / onRouteChange (hash-based, 9 routes)
 ├── types.ts          # Data interfaces
 ├── constants.ts      # Player colours
+├── ids.ts            # newId(): record IDs that are unique across devices
 ├── db.ts             # Dexie schema + CRUD helpers, archive-on-delete, export/import
 ├── storage.ts        # localStorage / database names, kept apart in preview builds
 ├── validate.ts       # Checks every import, backup and room before it is used
@@ -52,6 +53,7 @@ src/
 ├── custom-stats.ts   # Claude-written custom stats: prompt, sample rows, results
 ├── sandbox.ts        # Runs custom stats in public/sandbox.html, in a worker
 ├── firebase-sync.ts  # Firestore room sync; hardcoded Firebase config
+├── room-records.ts   # Splits the data into a room's documents and back
 ├── merge.ts          # Three-way merge of two devices' records
 ├── sync-store.ts     # Separate database: last agreed room version, automatic backups
 ├── room-join.ts      # Dialogs for joining, creating and moving rooms, and conflicts
@@ -105,7 +107,7 @@ tests/                    # npm test; tests/rules needs npm run test:rules
 
 `src/types.ts` is the reference. Worth knowing:
 
-- IDs are auto-increment numbers, so two devices can hand out the same one. The sync merge renumbers those.
+- IDs are numbers. New records get one from `newId()` through a Dexie hook in `db.ts`: unique across devices and still sorted by age. Older records keep their small auto-increment IDs, which the sync merge renumbers if two devices used the same one.
 - `Player.archived` / `Game.archived`: deleted while matches still used them. Hidden from lists, still shown in history, restorable in Settings. Look names up with `getPlayersById()`.
 - `Match.winnerIds` holds every winner of a shared win; `winnerId` is the first, for old app versions. Decide winners only with `ranking.ts`.
 - `Match.startedAt` is when it was first opened for scoring; missing on older matches.
@@ -171,12 +173,14 @@ const DEFAULT_FIREBASE_CONFIG = {
 
 Users only enter a **Room ID** (short string). The room ID namespaces documents in Firestore. Multiple devices sharing the same Room ID stay in sync in real time.
 
-- One document per room: `rooms/{roomId}` = `{ appData, updatedAt, updatedByDevice, rev }`. Writes are transactions.
+- `rooms2/{roomId}` = `{ rev, updatedAt }`, and `rooms2/{roomId}/records/{kind}-{id}` = one document per player, game, night and match. A match holds its scores. Deleted records leave a `{ deleted: true }` marker.
+- Every save is one transaction: it writes the changed records and raises `rev` by one, there and in those records. A device fetches only records with a higher `rev` than it knows. Every save must change a record, because the highest `rev` among them is taken as the room's.
 - `exchange()` in `firebase-sync.ts` merges this device, the room and the last version both agreed on (`merge.ts`). Only real conflicts ask the user. A backup is saved before synced data replaces local data.
-- Old app versions still write the whole document without `rev`. Keep handling that.
+- Until 2027 a room was one document, `rooms/{roomId}`. `openRoom()` moves it in one transaction when a device first opens it, under the same ID, and marks the old one `moved`. The rules then refuse changes to it.
+- A match deleted on one device but changed on another is kept, and both say so.
 - `peekRoom()` / `joinRoom()`: nothing is written to a room or replaced here until the user has chosen.
 - New rooms need a long ID (`generateRoomId()`), because the ID is the only key. Short rooms keep working and can move.
-- `firestore.rules` is tested but not deployed. Deploying it is the owner's decision.
+- `firestore.rules` is tested but not deployed by CI. Room sync does not work without the rules for `rooms2`. Deploying them is the owner's decision.
 - `VITE_FIRESTORE_EMULATOR=<port>` builds the app against a local emulator. Never test against live rooms.
 - `buildShareableUrl(config)` → `#room=<roomId>` hash link
 - `parseRoomFromHash()` reads a Room ID from that hash on page load; the user is asked before joining

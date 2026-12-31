@@ -321,6 +321,25 @@ describe('a room in the old format', () => {
     expect(old()).toEqual({ appData: full, updatedAt: 5, updatedByDevice: 'old-device', moved: true });
   });
 
+  it('is joined and moved although a comment and some fields are from older versions', async () => {
+    const early = appData({ matches: [match(1, { roundComment: { key: 'k', text: 'Ouch.' } as never }), match(2)] });
+    early.gameNights[0].date = '2026-1-2';
+    oldRoom(early);
+    for (const mode of ['replace', 'merge'] as const) {
+      const a = await device();
+      await a.db.matches.bulkPut(early.matches); // the same leftovers on the device
+      const localData = records(await a.exportAll());
+      expect((await a.peekRoom('test-room'))?.scoreEntries).toHaveLength(4);
+      expect(await a.joinRoom('test-room', mode === 'merge' ? { mode, localData } : { mode })).toEqual({ conflicts: [] });
+      await eventually(() => expect(a.getSyncStatus().state).toBe('synced'));
+      expect(await a.scores()).toEqual([10, 5, 3, 8]);
+      expect((await a.getMatch(1))?.roundComment?.text).toBe('Ouch.');
+      expect(room().matches).toHaveLength(2);
+      a.stopRoomSync();
+    }
+    expect(old().appData).toEqual(early);
+  });
+
   it('is moved once when two devices open it together', async () => {
     oldRoom(full);
     const a = await device();

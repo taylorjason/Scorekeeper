@@ -32,6 +32,14 @@ export function formatDuration(ms: number): string {
   return `${sec}s`;
 }
 
+/** A running clock: 4:05, or 1:04:05 from an hour. */
+export function formatClock(ms: number): string {
+  const s = Math.max(0, Math.floor(ms / 1000));
+  const two = (n: number): string => String(n).padStart(2, '0');
+  const [h, m] = [Math.floor(s / 3600), Math.floor((s % 3600) / 60)];
+  return h > 0 ? `${h}:${two(m)}:${two(s % 60)}` : `${m}:${two(s % 60)}`;
+}
+
 /** Today, or `date`, as YYYY-MM-DD on this device's calendar. */
 export function localDate(date = new Date()): string {
   const two = (n: number): string => String(n).padStart(2, '0');
@@ -58,4 +66,21 @@ export function computeRoundDurations(match: Match, entries: ScoreEntry[]): Map<
     prevEnd = end;
   }
   return result;
+}
+
+/** Time spent on the round being played and on the whole match, in ms. Worked out
+ *  from synced times only, so every device shows the same. A completed match stops at
+ *  its last score; null means its times are unknown, as in imported matches. */
+export function matchTimers(match: Match, entries: ScoreEntry[], now = Date.now()): { round: number | null; game: number | null } {
+  const lastScore = entries.reduce((max, e) => Math.max(max, e.createdAt), 0);
+  const start = matchStart(match);
+  if (match.status === 'completed') {
+    const lastRound = entries.reduce((max, e) => Math.max(max, e.roundNumber), 0);
+    const known = (ms: number | undefined): number | null => (ms !== undefined && ms >= 1000 ? ms : null);
+    return { round: known(computeRoundDurations(match, entries).get(lastRound)), game: known(lastScore - start) };
+  }
+  // Created ahead of time and not opened for scoring yet
+  if (match.startedAt === undefined && entries.length === 0) return { round: 0, game: 0 };
+  // Another device's clock may be ahead of this one
+  return { round: Math.max(0, now - Math.max(start, lastScore)), game: Math.max(0, now - start) };
 }

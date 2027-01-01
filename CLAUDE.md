@@ -47,6 +47,7 @@ src/
 ├── round-entry.ts    # Reads the score inputs; Phase 10 and first-out helpers
 ├── round-form.ts     # Shared save / finish / undo flow of ActiveMatch and ScoreInput
 ├── player-order.ts   # Player order + first dealer picker (NewNight, History's Add Match)
+├── drag-reorder.ts   # Drag handles for list rows, with mouse or touch (pointer events)
 ├── stats.ts          # Win-rate, avg-score, trend calculations
 ├── query-engine.ts   # Stats query builder
 ├── expression.ts     # Parser for custom field formulas (no eval)

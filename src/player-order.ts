@@ -1,5 +1,16 @@
+import { enableDragReorder } from './drag-reorder';
 import { escHtml, safeColor } from './utils';
 import type { Player } from './types';
+
+// Hidden from screen readers and the keyboard, which have the arrow buttons.
+const DRAG_HANDLE = `
+  <span class="drag-handle" aria-hidden="true" title="Drag to reorder">
+    <svg width="16" height="20" viewBox="0 0 16 20" fill="currentColor">
+      <circle cx="5" cy="4" r="1.75"/><circle cx="11" cy="4" r="1.75"/>
+      <circle cx="5" cy="10" r="1.75"/><circle cx="11" cy="10" r="1.75"/>
+      <circle cx="5" cy="16" r="1.75"/><circle cx="11" cy="16" r="1.75"/>
+    </svg>
+  </span>`;
 
 /**
  * Player order + first dealer picker, shared by New Night and History's Add Match.
@@ -21,8 +32,9 @@ export class PlayerOrderPicker {
   private refresh(): void {
     this.listEl.innerHTML = this.render();
     this.bind('.configure-dealer-btn', idx => { this.firstDealerIndex = idx; this.refresh(); });
-    this.bind('.move-up-btn', idx => this.move(idx, -1));
-    this.bind('.move-down-btn', idx => this.move(idx, 1));
+    this.bind('.move-up-btn', idx => this.move(idx, idx - 1));
+    this.bind('.move-down-btn', idx => this.move(idx, idx + 1));
+    enableDragReorder(this.listEl, (from, to) => this.move(from, to));
   }
 
   private bind(selector: string, onTap: (index: number) => void): void {
@@ -31,19 +43,13 @@ export class PlayerOrderPicker {
     });
   }
 
-  private move(index: number, direction: -1 | 1): void {
+  private move(from: number, to: number): void {
     const ids = this.playerIds;
-    const newIndex = index + direction;
-    if (newIndex < 0 || newIndex >= ids.length) return;
+    if (to < 0 || to >= ids.length) return;
 
-    [ids[index], ids[newIndex]] = [ids[newIndex], ids[index]];
-
-    // Keep dealer pointing to the same player after swap
-    if (this.firstDealerIndex === index) {
-      this.firstDealerIndex = newIndex;
-    } else if (this.firstDealerIndex === newIndex) {
-      this.firstDealerIndex = index;
-    }
+    const dealerId = ids[this.firstDealerIndex];
+    ids.splice(to, 0, ...ids.splice(from, 1));
+    this.firstDealerIndex = ids.indexOf(dealerId); // the same player keeps dealing
 
     this.refresh();
   }
@@ -57,6 +63,7 @@ export class PlayerOrderPicker {
       const isLast = index === this.playerIds.length - 1;
       return `
         <div class="configure-player-row">
+          ${this.playerIds.length > 1 ? DRAG_HANDLE : ''}
           <div class="configure-player-info">
             <span class="player-dot" style="background:${safeColor(player.color)}; flex-shrink:0"></span>
             <span class="configure-player-name">${escHtml(player.displayName)}</span>

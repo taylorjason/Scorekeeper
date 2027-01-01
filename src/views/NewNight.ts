@@ -114,7 +114,7 @@ export class NewNight {
             <div id="configure-panel" style="display:none">
               <div class="configure-panel-header">
                 <span class="configure-panel-title">Player Order &amp; First Dealer</span>
-                <span class="configure-panel-hint">Tap 🃏 to set the first dealer</span>
+                <span class="configure-panel-hint">Drag the dots to reorder. Tap 🃏 to set the first dealer.</span>
               </div>
               <div id="configure-player-list"></div>
               <div class="btn-group mt-3">

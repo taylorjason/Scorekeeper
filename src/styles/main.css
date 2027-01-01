@@ -2283,23 +2283,47 @@ button.card {
 
 .sb-header {
   display: grid;
-  grid-template-columns: 1fr auto 1fr;
+  grid-template-columns: 1fr auto;
   align-items: center;
   gap: 0.5rem;
   margin-bottom: 0.25rem;
 }
 .sb-header-left { min-width: 0; }
-.sb-header-center { display: flex; justify-content: center; }
+/* Its own row, so long round names and the timers never squeeze the buttons */
+.sb-header-center {
+  grid-area: 2 / 1 / auto / span 2;
+  display: grid;
+  grid-template-columns: minmax(max-content, 1fr) minmax(0, auto) minmax(max-content, 1fr);
+  align-items: center;
+  gap: clamp(0.5rem, 2vw, 2rem);
+}
 .sb-header-right { display: flex; flex-wrap: wrap; align-items: center; gap: 0.75rem; justify-content: flex-end; }
 
 .sb-round-inline {
   font-size: clamp(4rem, 12vw, 12rem);
   font-weight: 800;
   color: #fff;
-  white-space: nowrap;
+  text-align: center;
+  overflow-wrap: anywhere;
   letter-spacing: -0.02em;
   text-shadow: 0 2px 12px rgba(0,0,0,0.3);
   line-height: 1;
+}
+
+.sb-timer { text-align: center; white-space: nowrap; }
+.sb-timer-label {
+  font-size: clamp(0.65rem, 1.1vw, 1.1rem);
+  font-weight: 600;
+  color: #94a3b8;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.sb-timer-value {
+  font-size: clamp(1.1rem, 3.4vw, 3.5rem);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums; /* digits don't shift as it ticks */
+  color: #e2e8f0;
+  line-height: 1.2;
 }
 
 .sb-game-name {
@@ -2514,13 +2538,11 @@ button.card {
 .sb-player.sb-rank-1 .sb-score { color: #fbbf24; }
 .sb-player.sb-rank-1 .sb-name { color: var(--pc, #f1f5f9); filter: brightness(1.2); }
 
-/* Phones: the round gets its own row, so the buttons stay on the screen */
+/* Phones */
 @media (max-width: 700px) {
   .scoreboard { padding-left: max(1rem, env(safe-area-inset-left, 0px)); padding-right: max(1rem, env(safe-area-inset-right, 0px)); }
-  .sb-header { grid-template-columns: 1fr auto; }
-  .sb-header-center { grid-area: 2 / 1 / auto / span 2; }
   .sb-header-right { flex-wrap: nowrap; gap: 0.4rem; }
-  .sb-round-inline { font-size: clamp(2.25rem, 13vw, 4rem); white-space: normal; text-align: center; overflow-wrap: anywhere; }
+  .sb-round-inline { font-size: clamp(2rem, 11vw, 4rem); }
   .sb-name { overflow-wrap: anywhere; }
 }
 @media (max-height: 500px) {

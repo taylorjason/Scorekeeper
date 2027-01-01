@@ -154,7 +154,7 @@ tests/                    # npm test; tests/rules needs npm run test:rules
 ### Scoreboard / Round Display
 - Body class hides all shell elements
 - `margin-left: 0 !important` overrides sidebar shift on `.main-content`
-- Scoreboard: dark full-screen grid of player cards, auto-refreshes every 5s
+- Scoreboard: dark full-screen grid of player cards, auto-refreshes every 5s. Round and game timers sit beside the round number; `matchTimers()` works them out from `startedAt` and the scores' `createdAt`, so they survive reloads and match on every device
 - Round Display: single large centered text, optimized for iPhone safe areas
 
 ---

@@ -3,7 +3,7 @@ import { navigate } from '../router';
 import { notSyncedReason, REMOTE_UPDATED, SYNC_STATUS } from '../firebase-sync';
 import { matchStandings, phaseLabel, roundLabel } from '../ranking';
 import { getTotalPhases } from '../round-entry';
-import { escHtml, safeColor, formatDuration, computeRoundDurations, matchStart } from '../utils';
+import { escHtml, safeColor, formatClock, formatDuration, computeRoundDurations, matchTimers } from '../utils';
 import {
   currentRoundComment, loadRoundCommentSettings, saveRoundCommentSettings, ScoreboardSpeaker,
 } from '../round-comment';
@@ -33,6 +33,7 @@ export class Scoreboard {
   private _shownBadge = '';
 
   private _pollInterval: ReturnType<typeof setInterval> | null = null;
+  private _clockInterval: ReturnType<typeof setInterval> | null = null;
   private _dataChangedHandler: (() => void) | null = null;
   private _speaker = new ScoreboardSpeaker(null);
   // Any tap or key press on the page is enough for the browser to allow sound
@@ -216,16 +217,23 @@ export class Scoreboard {
 
   private _footerText(): string {
     const notSynced = notSyncedReason();
-    const duration = this._totalDuration();
     return `Updated ${this.lastUpdated.toLocaleTimeString()}`
-      + (duration > 0 ? ` · ${formatDuration(duration)} total` : '')
       + (notSynced ? ` · ⚠️ Not synced: ${notSynced}` : '');
   }
 
-  private _totalDuration(): number {
-    if (!this.match) return 0;
-    const end = this.match.status === 'completed' ? Math.max(0, ...this.entries.map(e => e.createdAt)) : Date.now();
-    return end - matchStart(this.match);
+  private _timerTexts(): { round: string; game: string } {
+    const { round, game } = matchTimers(this.match!, this.entries);
+    const text = (ms: number | null): string => (ms === null ? '–' : formatClock(ms));
+    return { round: text(round), game: text(game) };
+  }
+
+  private _updateTimers(): void {
+    if (!this.match) return;
+    const texts = this._timerTexts();
+    for (const key of ['round', 'game'] as const) {
+      const el = document.getElementById(`sb-${key}-timer`);
+      if (el && el.textContent !== texts[key]) el.textContent = texts[key];
+    }
   }
 
   private _renderTableView(): string {
@@ -294,6 +302,12 @@ export class Scoreboard {
       : isCompleted ? 'Final' : 'No scores yet';
 
     const roundBannerText = this._currentRoundBannerText();
+    const timers = this._timerTexts();
+    const timer = (key: 'round' | 'game', label: string): string => `
+      <div class="sb-timer">
+        <div class="sb-timer-label" id="sb-${key}-timer-label">${label}</div>
+        <div class="sb-timer-value" id="sb-${key}-timer" role="timer" aria-labelledby="sb-${key}-timer-label">${timers[key]}</div>
+      </div>`;
 
     const cardsActive = this._view === 'cards';
     const viewToggle = `
@@ -317,7 +331,11 @@ export class Scoreboard {
             <div class="sb-game-name">${escHtml(this.game.name)}</div>
             <div class="sb-night-name" id="sb-night-name">${escHtml(this.night.title)} · ${roundText}</div>
           </div>
-          ${roundBannerText ? `<div class="sb-header-center"><div class="sb-round-inline" id="sb-round-banner">${escHtml(roundBannerText)}</div></div>` : ''}
+          <div class="sb-header-center">
+            ${timer('round', 'Round time')}
+            <div class="sb-round-inline" id="sb-round-banner">${escHtml(roundBannerText)}</div>
+            ${timer('game', 'Game time')}
+          </div>
           <div class="sb-header-right">
             ${speechSupported() ? '<button class="sb-view-btn" id="sb-sound"></button>' : ''}
             ${viewToggle}
@@ -366,6 +384,8 @@ export class Scoreboard {
         .then(() => this._patch())
         .catch(() => {/* non-fatal */});
     }, 5000);
+
+    this._clockInterval = setInterval(() => this._updateTimers(), 1000);
 
     this._dataChangedHandler = () => {
       this._fetchData().then(() => this._patch()).catch(() => {/* non-fatal */});
@@ -444,6 +464,8 @@ export class Scoreboard {
     const roundBanner = document.getElementById('sb-round-banner');
     if (roundBanner) roundBanner.textContent = this._currentRoundBannerText();
 
+    this._updateTimers();
+
     const commentEl = document.getElementById('sb-comment');
     const comment = currentRoundComment(this.match, this.entries);
     // Only touch the DOM on change, so polling doesn't restart the animation
@@ -457,6 +479,7 @@ export class Scoreboard {
     document.removeEventListener('click', this._unlockSound);
     document.removeEventListener('keydown', this._unlockSound);
     if (this._pollInterval) { clearInterval(this._pollInterval); this._pollInterval = null; }
+    if (this._clockInterval) { clearInterval(this._clockInterval); this._clockInterval = null; }
     if (this._dataChangedHandler) {
       for (const e of REFRESH_ON) window.removeEventListener(e, this._dataChangedHandler);
       this._dataChangedHandler = null;
